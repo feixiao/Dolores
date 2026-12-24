@@ -1,0 +1,21 @@
+# Binaries
+/bin/
+/dist/
+
+# Go
+vendor/
+
+# Env / secrets
+.env
+*.local.yaml
+config.local.yaml
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+
+# Planning scratch
+.planning/*.tmp/

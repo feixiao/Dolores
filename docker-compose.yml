@@ -1,0 +1,34 @@
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    command: --dev --node-ip 0.0.0.0
+    ports:
+      - "7880:7880"   # HTTP/WS signaling
+      - "7881:7881"   # TCP media (fallback)
+      - "7882:7882/udp" # UDP media (preferred)
+    environment:
+      - LK_CONFIG_DEV=true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:7880/"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      - POSTGRES_USER=dolores
+      - POSTGRES_PASSWORD=dolores
+      - POSTGRES_DB=dolores
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dolores"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
