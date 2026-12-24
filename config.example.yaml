@@ -1,0 +1,82 @@
+server:
+  listen_addr: "${DOLORES_LISTEN_ADDR:-127.0.0.1:8080}"
+  # tls_cert_file: "/path/to/server.crt"
+  # tls_key_file: "/path/to/server.key"
+  shutdown_timeout: 15s
+  instance_id: "${DOLORES_INSTANCE_ID:-dolores-dev-1}"
+
+auth:
+  token_signing_secret: "${DOLORES_AUTH_SECRET:-dev-only-change-me-32-bytes-secret!}"
+  access_token_ttl: 15m
+  api_keys:
+    - account_id: "acct-demo"
+      key: "${DOLORES_API_KEY_DEMO:-dlk_demo_replace_me}"
+
+livekit:
+  url: "${LIVEKIT_URL:-ws://127.0.0.1:7880}"
+  api_key: "${LIVEKIT_API_KEY:-devkey}"
+  api_secret: "${LIVEKIT_API_SECRET:-secret}"
+  token_ttl: 10m
+  room_prefix: "dolores-"
+
+postgres:
+  mode: "${DOLORES_STORAGE_MODE:-postgres}" # "postgres" or "memory"
+  dsn: "${DATABASE_URL:-postgres://dolores:dolores@127.0.0.1:5432/dolores?sslmode=disable}"
+  max_conns: 10
+  min_conns: 1
+  connect_timeout: 5s
+  auto_migrate: true
+
+session:
+  retention_window: 10m
+  idle_timeout: 5m
+  max_concurrent_per_account: 1
+  create_rate_limit_per_min: 10
+  create_rate_limit_burst: 5
+  resume_mismatch_policy: "reject" # "reject" or "create_new"
+  echo_mode: true                  # Phase 2 Echo Bot mode
+
+audio:
+  sample_rate: 48000
+  channels: 1
+  frame_duration: 20ms
+  vad_silence_threshold: 500ms
+  barge_in_duration: 300ms
+  max_utterance_duration: 60s
+
+memory:
+  short_term_token_budget: 4096
+  summary_high_watermark: 0.80
+  summary_low_watermark: 0.50
+  long_term_top_k: 5
+  long_term_min_similarity: 0.70
+  save_full_transcripts: true
+
+guardrails:
+  max_llm_tokens: 1024
+  max_tts_chars: 2000
+  max_provider_concurrency_per_session: 3
+
+# Optional in Phase 2 (Echo Bot); configured in Phase 3+
+# providers:
+#   stt:
+#     kind: "custom-ws"
+#     endpoint: "wss://stt.example.com/v1/stream"
+#     api_key: "${STT_API_KEY}"
+#     model: "nova-2"
+#     transport: "websocket"
+#     sample_rate: 16000
+#   llm:
+#     kind: "custom-sse"
+#     endpoint: "https://llm.example.com/v1/chat/completions"
+#     api_key: "${LLM_API_KEY}"
+#     model: "your-model"
+#     transport: "sse"
+#   tts:
+#     kind: "custom-chunked"
+#     endpoint: "https://tts.example.com/v1/synthesize"
+#     api_key: "${TTS_API_KEY}"
+#     voice: "default"
+#     transport: "chunked"
+#     audio_format: "pcm_s16le"
+#     sample_rate: 24000

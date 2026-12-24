@@ -3,7 +3,7 @@
 ## Session: 2026-12-24
 
 ### Current Status
-- **Phase:** 1 - 技术验证（S0–S5 全部完成，待用户确认首批模型厂商与 Go module 路径后进入 Phase 2）
+- **Phase:** 2 - 骨架与连接（全部完成，已通过单元测试与 LiveKit Echo Bot 端到端集成测试；待确认首批模型厂商后进入 Phase 3）
 - **Started:** 2026-12-24
 
 ### Actions Taken
@@ -17,6 +17,13 @@
 - **S4 完成**：`spikes/s4-models/` 实现流式 mock 服务与探测客户端，验证 WS STT、分段 HTTP STT、SSE LLM、Chunked HTTP TTS 及 `context.Cancel` 亚毫秒级取消传播
 - **S5 完成**：`spikes/s5-e2e/` 串联 LiveKit + libopus + libsoxr + WebRTC VAD + WS STT + SSE LLM + 首子句切分 + Chunked TTS + 20ms 推流器 + `playback.flush`，测出纯基础设施延迟与模拟真实云模型端到端延迟
 - 根据 S1–S5 结论同步修订 `docs/plans/dolores-design.md`
+- **Phase 2 完成**：
+  - `internal/config`：YAML 配置加载、`${VAR:-default}`/`$VAR` 环境变量展开、启动校验与 [config.example.yaml](../../config.example.yaml)
+  - `internal/memory` & `internal/storage/postgres`：`memory.Store` 领域接口 + 内存实现；`goose` 嵌入迁移 `00001_init.sql`（`accounts`/`sessions`/`turns`/`session_summaries`/`memory_facts` + `pgvector` + `(session_id, turn_seq, role)` 唯一约束）+ `pgxpool` 账号隔离仓储
+  - `internal/livekit`：短时用户/Agent JWT 签发（`user:<account_id>`、签名 metadata、`CanUpdateOwnMetadata=false`）、Opus track 构造（RFC 7587 `Channels: 2`）与可靠 DataChannel 事件信封编解码（覆盖设计 §5 全部事件）
+  - `internal/audio`：跨平台 `libopus` 编解码 + `//go:build darwin` 隔离的 `VoiceProcessingIO` cgo 封装
+  - `internal/api`：可替换 `Authenticator`（API key 换短时 HS256 JWT）、每账号限流、并发会话上限、`POST /auth/token`、`POST /sessions`、`POST /sessions/{id}/token`、`DELETE /sessions/{id}`、`DELETE /memory`、`GET /healthz`
+  - `internal/conversation`、`cmd/server`、`cmd/client`：`AgentManager`、`EchoWorker`（校验 metadata、Opus 解码→重编码回声、`response.cancel`/`session.reset`→`playback.flush`、空闲超时退出）、服务端优雅关闭与 macOS 客户端
 
 ### Test Results
 | Test | Expected | Actual | Status |
@@ -28,6 +35,7 @@
 | S3 `go run ./spikes/s3-codec` | 测得 libopus、3 种重采样器、WebRTC VAD 延迟与 CPU | opus 98/21µs (11.9% 20x CPU); soxr 6.6/5.5µs (84.1 dB, 1.21% CPU); webrtcvad 1.8µs (0.18% CPU) | PASS |
 | S4 `go run ./spikes/s4-models` | WS/SSE/Chunked 流式及 context 取消生效 | LLM/TTS 取消中断 121µs / 134µs，服务端均观测到取消 | PASS |
 | S5 `go run ./spikes/s5-e2e -url ws://127.0.0.1:7880` | 端到端首段延迟 ≤ 1.5s，flush ≤ 300ms | infra-only `721.3ms`; realistic `1420.5ms`; `playback.flush` `1.20–2.28ms` | PASS |
+| `go test ./internal/...` (`config`/`memory`/`livekit`/`audio`/`api`/`conversation`/`postgres`) | 配置校验、账号隔离、JWT、Opus、DataChannel、Echo Bot E2E 全通过 | 7 个包全部 PASS（`TestPostgresStoreIntegration` 因未设 `DOLORES_TEST_PG_DSN` 跳过） | PASS |
 
 ### Errors
 | Error | Resolution |

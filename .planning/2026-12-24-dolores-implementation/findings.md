@@ -28,7 +28,7 @@
 | LiveKit Opus 音轨 SDP 固定 `Channels: 2`，payload 使用 48kHz 单声道 | 符合 RFC 7587，Pion/LiveKit v2.20.1 实测双向互通 |
 | 服务端编解码采用 `libopus`（cgo），重采样采用 `libsoxr`（`SOXR_MQ`） | 20 路全双工总 CPU 仅 ~13.1% 单核，支持任意 TTS 采样率，Debian 容器仅需 `libopus-dev libsoxr-dev` |
 | 首版 VAD 选用 `go-webrtcvad` + 播放期能量门槛，接口可替换 Silero | 1.8µs/帧且无 ONNX Runtime 容器负担；若外放误打断率高再平滑替换 |
-| 默认端点静音阈值建议调整为 450–500ms，首选流式 STT + 首子句逗号切分 | 实测上行链路+拖尾约 180ms，需为云端模型留出 ~780ms 延迟预算以达成 P50 ≤ 1.5s |
+| 默认端点静音阈值建议调整为 450–500ms，流式 WebSocket STT 为必选/首选 + 首子句逗号切分 | 用户已确认必支持 WS 流式 STT；实测上行链路+拖尾约 180ms，需为云端模型留出 ~780ms 延迟预算以达成 P50 ≤ 1.5s |
 | 房间模型为 1 用户 + 1 Agent，`session_id` 与房间名解耦 | 简化授权；重连可以换房间但保留记忆 |
 | 账号 ID 由服务端写入 LiveKit participant identity/metadata | S2 实测 `CanUpdateOwnMetadata=false` 且 Agent 可靠读取验签后的 metadata |
 | 打断后只记录已发送的句子，并标记 `interrupted` | 让 LLM 知道用户实际听到了哪些内容 |

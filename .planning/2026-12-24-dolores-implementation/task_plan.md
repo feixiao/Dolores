@@ -6,11 +6,11 @@
 
 ## Next Step
 
-确认 Key Questions（首批 STT/LLM/TTS/Embedding 厂商、Go module 路径、WebSocket 允许策略），然后进入 Phase 2（骨架与连接：config、PostgreSQL 迁移、API、LiveKit 适配、Agent Manager、Echo Bot）。
+确认首批 STT/LLM/TTS/Embedding 厂商并补跑 S4 真实厂商探测（及可选确认 Go module 路径），然后进入 Phase 3（单轮语音闭环：音频管线、可配置 STT/LLM/TTS provider、分句与 20ms pacing）。
 
 ## Current Phase
 
-Phase 2
+Phase 3
 
 ## Phases
 
@@ -31,16 +31,16 @@ Phase 2
 
 ### Phase 2: 骨架与连接
 
-- [ ] `internal/config`：YAML 加载、环境变量展开、启动校验（provider、LiveKit、PG、预算、护栏、超时）；附示例 `config.example.yaml`
-- [ ] `internal/storage/postgres`：迁移工具选型（如 goose / golang-migrate）；建立 `accounts`、`sessions`、`turns`、`session_summaries`、`memory_facts` 表，以及 pgvector 扩展和 `(session_id, turn_seq, role)` 唯一约束
-- [ ] `internal/api`：API key 换短时访问令牌；`POST /sessions`（新建/恢复）、`POST /sessions/{id}/token`（续签）、`DELETE /sessions/{id}`、`DELETE /memory`、`GET /healthz`；按账号限流和并发会话上限
-- [ ] `internal/livekit`：token 签发（identity `user:<account_id>`，metadata 写入 `account_id`/`session_id`，最小权限，10 分钟有效期）；房间、音轨、DataChannel 适配
-- [ ] Agent Manager：API 在进程内派发 Agent 加入房间；Agent 校验 participant metadata；房间空闲超时后退出
-- [ ] DataChannel 事件编解码：统一信封 `type`/`session_id`/`turn_id`/`seq`，覆盖设计 §5 全部事件
-- [ ] `cmd/server`：依赖注入组装、优雅关闭
-- [ ] `cmd/client`：认证、建会话、加入房间、发布麦克风、播放远端音频、到期前续签 token
+- [x] `internal/config`：YAML 加载、环境变量展开、启动校验（provider、LiveKit、PG、预算、护栏、超时）；附示例 `config.example.yaml`
+- [x] `internal/storage/postgres`：迁移工具选型（goose + pgx/v5）；建立 `accounts`、`sessions`、`turns`、`session_summaries`、`memory_facts` 表，以及 pgvector 扩展和 `(session_id, turn_seq, role)` 唯一约束
+- [x] `internal/api`：API key 换短时访问令牌；`POST /sessions`（新建/恢复）、`POST /sessions/{id}/token`（续签）、`DELETE /sessions/{id}`、`DELETE /memory`、`GET /healthz`；按账号限流和并发会话上限
+- [x] `internal/livekit`：token 签发（identity `user:<account_id>`，metadata 写入 `account_id`/`session_id`，最小权限，10 分钟有效期）；房间、音轨、DataChannel 适配
+- [x] Agent Manager：API 在进程内派发 Agent 加入房间；Agent 校验 participant metadata；房间空闲超时后退出
+- [x] DataChannel 事件编解码：统一信封 `type`/`session_id`/`turn_id`/`seq`，覆盖设计 §5 全部事件
+- [x] `cmd/server`：依赖注入组装、优雅关闭
+- [x] `cmd/client`：认证、建会话、加入房间、发布麦克风、播放远端音频、到期前续签 token
 - **退出标准：** 客户端加入房间后，Agent 把收到的音频原样回送（echo bot），客户端能听到；集成测试覆盖 API 认证和账号隔离
-- **Status:** pending
+- **Status:** complete
 
 ### Phase 3: 单轮语音闭环
 
@@ -105,7 +105,7 @@ Phase 2
 2. ~~`VoiceProcessingIO` 经 cgo 是否可行？~~ **已解决（S1）**：可行，采用 Go + cgo `VoiceProcessingIO` + C 无锁 SPSC 环缓冲，无需降级
 3. ~~VAD 选 WebRTC VAD 还是 Silero？~~ **已解决（S3）**：首版选 `go-webrtcvad`（监听 mode 2，播放打断 mode 3 + 能量门槛），经 `VAD` 接口保留升级 Silero VAD 路径
 4. Go module 路径最终用什么？（当前 `go.mod` 为 `github.com/yourname/dolores`，git remote 为 `github.com/feixiao/Dolores`）
-5. 模型服务是否允许 WebSocket（经 HTTP 升级）？S5 实测表明流式 WS STT 对达成 P50 ≤ 1.5s 非常关键
+5. ~~模型服务是否允许 WebSocket（经 HTTP 升级）？~~ **已确认**：必须支持流式 STT 使用 WebSocket（作为默认/首选模式，同时保留分段 HTTP 兼容）
 
 ## Decisions Made
 
@@ -115,6 +115,7 @@ Phase 2
 | Phase 2 用 echo bot 作为退出标准 | 先打通连接和音频链路，再接模型，便于定位问题 |
 | 首版单实例，但从 Phase 2 起建好租约字段 | 避免 MVP 过度设计，同时不在后期迁移表结构 |
 | 本地开发用 docker-compose 起 LiveKit + PG(pgvector) | 统一开发与集成测试环境 |
+| 流式 STT 必须支持 WebSocket（首选） | 用户确认；S5 实测证明流式 WS STT 是满足 P50 ≤ 1.5s 的关键前提 |
 
 ## Errors Encountered
 
