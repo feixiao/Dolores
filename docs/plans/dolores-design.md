@@ -15,13 +15,13 @@ Dolores 是一个基于 LiveKit 的实时语音对话机器人。客户端只支
 - **客户端形态**：首版为命令行/TUI 客户端，支持选择输入/输出设备、静音和退出；GUI 与按键说话（PTT）不在首版范围。
 - **配置格式**：YAML，敏感值通过环境变量展开注入。
 
-### 性能目标（初始值，技术验证后修订）
+### 性能目标（Phase 1 验证后修订）
 
-| 指标 | 目标 |
-| --- | --- |
-| 用户停止说话 → 机器人首段音频开始播放（P50 / P95） | ≤ 1.5s / ≤ 2.5s |
-| 用户插话 → 客户端停止播放旧回答 | ≤ 300ms |
-| 端点检测静音阈值 | 默认 500–700ms，可配置 |
+| 指标 | 目标 | 验证备注 |
+| --- | --- | --- |
+| 用户停止说话 → 机器人首段音频开始播放（P50 / P95） | ≤ 1.5s / ≤ 2.5s | 纯基础设施开销约 220ms（上行+拖尾 ~180ms，下行 ~40ms）；500ms 静音阈值下要求 `STT final + LLM 首子句 + TTS TTFB ≤ 780ms`（需流式 STT + 首子句提前切分） |
+| 用户插话 → 客户端停止播放旧回答 | ≤ 300ms | 实测取消+`playback.flush`+VPIO flush 合计 ~15ms（不含可配置的语音确认窗口） |
+| 端点检测静音阈值 | 默认 450–500ms，可配置 | 实测 WebRTC 上行与 VAD 拖尾会额外增加 ~180ms，高于 500ms 会挤压模型延迟预算 |
 
 ## 2. 架构
 
@@ -72,9 +72,8 @@ flowchart LR
 
 Pion/LiveKit Go SDK 不包含 libwebrtc 的音频处理模块（AEC/NS/AGC），而插话打断要求机器人播放时麦克风仍开放，因此回声消除必须在客户端完成：
 
-- 首选通过 cgo 使用 macOS `VoiceProcessingIO` AudioUnit 同时进行采集与播放，获得系统级 AEC、降噪和自动增益。
-- 若技术验证中该方案不可行，首版降级为：推荐使用耳机；机器人播放期间提高插话触发门槛（见 4.4）。
-- 客户端采集 48kHz 单声道 PCM，编码为 Opus（20ms 帧）后发布；播放侧维护可被立即清空的本地播放缓冲。
+- **已验证（S1）**：通过 cgo 使用 macOS `VoiceProcessingIO` AudioUnit（`AudioComponent` / `AudioOutputUnitStart`）同时进行 48kHz 单声道 int16 采集与播放，C 层以无锁 SPSC 环形缓冲区衔接 Go（避免实时线程触发 Go 调度/GC 抖动），播放缓冲 flush 实测 7–11ms。终端运行可继承宿主终端麦克风权限；打包 `.app` 时须配置 `NSMicrophoneUsageDescription`。
+- 客户端采集 48kHz 单声道 PCM，编码为 Opus（20ms 帧）后发布；LiveKit/Pion SDP 须按 RFC 7587 声明 `Channels: 2`（`opus/48000/2`），实际 payload 保持单声道。播放侧维护可被立即清空的本地播放缓冲。
 
 ### 4.2 服务端上行管线
 
@@ -89,8 +88,8 @@ flowchart LR
 ```
 
 - WebRTC 音轨读取在独立 goroutine 中进行，通过有界 channel 交给后续处理；下游变慢时丢弃并计数，而不阻塞读循环。
-- Opus 编解码使用 libopus（cgo）。VAD 首版采用 WebRTC VAD 或 Silero VAD（具体在技术验证中按 cgo/ONNX 依赖、准确率和 CPU 成本选定），通过 `VAD` 接口隔离。
-- 构建和部署需要明确 cgo 依赖（libopus、可选 ONNX Runtime），并提供容器镜像。
+- **已验证（S3）**：Opus 编解码使用 `libopus`（cgo，20 路全双工 ~11.9% 单核 CPU）；重采样选用 `libsoxr`（`SOXR_MQ`，48k→16k 6.6µs、24k→48k 5.5µs、抗混叠 84 dB、20 路 ~1.2% CPU）；VAD 首版采用 `go-webrtcvad`（1.8µs/帧、内置 C 源码无额外系统依赖；监听使用 mode 2，播放期打断使用 mode 3 + RMS 能量门限），通过 `VAD` 接口隔离以便后续在噪声敏感场景切换 Silero VAD（ONNX）。
+- 服务端构建与容器镜像明确依赖 `libopus-dev` 与 `libsoxr-dev`（无需默认打包 ONNX Runtime）。
 
 ### 4.3 服务端下行管线
 

@@ -1,20 +1,12 @@
-// Package audio 封装 macOS VoiceProcessingIO AudioUnit，
-// 提供 AEC（回声消除）+ NS（降噪）+ AGC（自动增益）的采集/播放。
-//
-// 实现要点：
-//   - 使用 AudioComponent API 创建 VoiceProcessingIO 实例
-//   - 48kHz 单声道，1024 样本缓冲
-//   - 同时打开输入和输出总线
-//
-// 降级方案（若本 spike 失败）：
-//   - Swift/Objective-C 音频层 + Go 主程序
-//   - PortAudio + 只支持耳机
+//go:build darwin
+
+// Package audio wraps macOS VoiceProcessingIO AudioUnit via cgo for full-duplex
+// 48kHz mono capture + playback with system-level AEC, NS, and AGC.
 package audio
 
 /*
-#include <AudioToolbox/AudioToolbox.h>
-#include <AudioUnit/AudioUnit.h>
-#include <CoreAudio/CoreAudio.h>
+#cgo LDFLAGS: -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+#include "vpio.h"
 */
 import "C"
 
@@ -24,261 +16,193 @@ import (
 	"unsafe"
 )
 
-// Device 表示一个音频设备（输入或输出）
 type Device struct {
-	ID   uint32
-	Name string
-	Type string // input, output, input+output
+	ID             uint32
+	Name           string
+	InputChannels  int
+	OutputChannels int
+	IsDefaultIn    bool
+	IsDefaultOut   bool
 }
 
-// ListDevices 列出所有音频设备
+type Stats struct {
+	InputCallbacks    uint64
+	OutputCallbacks   uint64
+	CaptureFrames     uint64
+	PlaybackFrames    uint64
+	CaptureDrops      uint64
+	PlaybackUnderruns uint64
+	LastInputErr      int32
+}
+
 func ListDevices() ([]Device, error) {
-	devices := []Device{}
-
-	// 枚举输入设备
-	var propSize C.UInt32
-	err := C.AudioObjectGetPropertyDataSize(
-		C.kAudioObjectSystemObject,
-		&descIn,
-		0,
-		nil,
-		&propSize,
-	)
-	if err != 0 {
-		return nil, fmt.Errorf("AudioObjectGetPropertyDataSize: %d", err)
+	const maxDevs = 64
+	var buf [maxDevs]C.vpio_device_info
+	var cerr C.int32_t
+	n := int(C.vpio_list_devices(&buf[0], maxDevs, &cerr))
+	if n < 0 {
+		return nil, fmt.Errorf("vpio_list_devices failed: OSStatus=%d", int32(cerr))
 	}
-
-	numDevices := int(propSize) / int(unsafe.Sizeof(C.AudioDeviceID{}))
-	deviceIDs := make([]C.AudioDeviceID, numDevices)
-
-	err = C.AudioObjectGetPropertyData(
-		C.kAudioObjectSystemObject,
-		&descIn,
-		0,
-		nil,
-		&propSize,
-		unsafe.Pointer(&deviceIDs[0]),
-	)
-	if err != 0 {
-		return nil, fmt.Errorf("AudioObjectGetPropertyData: %d", err)
+	res := make([]Device, 0, n)
+	for i := 0; i < n; i++ {
+		d := buf[i]
+		res = append(res, Device{
+			ID:             uint32(d.id),
+			Name:           C.GoString(&d.name[0]),
+			InputChannels:  int(d.input_channels),
+			OutputChannels: int(d.output_channels),
+			IsDefaultIn:    d.is_default_in != 0,
+			IsDefaultOut:   d.is_default_out != 0,
+		})
 	}
-
-	for _, id := range deviceIDs {
-		name := getDeviceName(id)
-		typ := getDeviceType(id)
-		if typ != "" {
-			devices = append(devices, Device{ID: uint32(id), Name: name, Type: typ})
-		}
-	}
-
-	return devices, nil
+	return res, nil
 }
 
-var descIn = C.AudioObjectPropertyAddress{
-	mSelector: C.kAudioObjectPropertyName,
-	mScope:    C.kAudioObjectPropertyScopeGlobal,
-	mElement:  C.kAudioObjectPropertyElementMaster,
-}
-
-func getDeviceName(id C.AudioDeviceID) string {
-	var name C.CFStringRef
-	var propSize C.UInt32
-
-	err := C.AudioObjectGetPropertyDataSize(
-		C.AudioDeviceID(id),
-		&nameDesc,
-		0,
-		nil,
-		&propSize,
-	)
-	if err != 0 {
-		return ""
-	}
-
-	err = C.AudioObjectGetPropertyData(
-		C.AudioDeviceID(id),
-		&nameDesc,
-		0,
-		nil,
-		&propSize,
-		unsafe.Pointer(&name),
-	)
-	if err != 0 || name == 0 {
-		return ""
-	}
-	defer C.CFRelease(C.CFTypeRef(name))
-
-	length := int(C.CFStringGetLength(name))
-	if length == 0 {
-		return ""
-	}
-
-	buf := make([]C.UniChar, length)
-	got := C.CFStringGetCharacters(name, C.CFRange{location: 0, length: C.CFIndex(length)}, &buf[0])
-	if got == 0 {
-		return ""
-	}
-	return string(buf)
-}
-
-var nameDesc = C.AudioObjectPropertyAddress{
-	mSelector: C.kAudioObjectPropertyName,
-	mScope:    C.kAudioObjectPropertyScopeGlobal,
-	mElement:  C.kAudioObjectPropertyElementMaster,
-}
-
-func getDeviceType(id C.AudioDeviceID) string {
-	// 简化：只检查输入和输出属性
-	// 为简化 spike，返回 "input+output"
-	return "input+output"
-}
-
-// VoiceProcessingIO 封装 VoiceProcessingIO AudioUnit
 type VoiceProcessingIO struct {
-	unit C.AudioUnit
+	ctx *C.vpio_ctx
 }
 
-// NewVoiceProcessingIO 创建 VoiceProcessingIO 实例
-func NewVoiceProcessingIO() (*VoiceProcessingIO, error) {
-	var unit C.AudioUnit
+type Config struct {
+	SampleRate     int
+	Channels       int
+	InputDeviceID  uint32 // 0 = system default
+	OutputDeviceID uint32 // 0 = system default
+}
 
-	// 创建 AudioUnit
-	err := C.NewAudioUnit(
-		C.AudioUnit(&unit),
-		C.CFStringRef(C.CFStringCreateWithCString(nil, C.CString("com.apple.audio.UnitType.voi"), 0)),
-		C.kAudioUnitSubType_VoiceProcessingIO,
+func NewVoiceProcessingIO(cfg Config) (*VoiceProcessingIO, error) {
+	if cfg.SampleRate <= 0 {
+		cfg.SampleRate = 48000
+	}
+	if cfg.Channels <= 0 {
+		cfg.Channels = 1
+	}
+	var cerr C.int32_t
+	ctx := C.vpio_create(
+		C.int(cfg.SampleRate),
+		C.int(cfg.Channels),
+		C.uint32_t(cfg.InputDeviceID),
+		C.uint32_t(cfg.OutputDeviceID),
+		&cerr,
 	)
-	if err != 0 || unit == 0 {
-		return nil, errors.New("NewAudioUnit 失败")
+	if ctx == nil {
+		return nil, fmt.Errorf("vpio_create failed: OSStatus=%d (%s)", int32(cerr), fourCC(int32(cerr)))
 	}
-
-	// 打开
-	err = C.AudioUnitInitialize(unit)
-	if err != 0 {
-		C.DisposeAudioUnit(unit)
-		return nil, fmt.Errorf("AudioUnitInitialize: %d", err)
-	}
-
-	return &VoiceProcessingIO{unit: unit}, nil
+	return &VoiceProcessingIO{ctx: ctx}, nil
 }
 
-// Configure 配置音频参数
-func (v *VoiceProcessingIO) Configure(sampleRate int, channels, buffersize int) error {
-	if v == nil || v.unit == 0 {
-		return errors.New("unit 未初始化")
-	}
-
-	var desc C.AudioStreamBasicDescription
-	desc.mSampleRate = C.Float64(sampleRate)
-	desc.mFormatID = C.kAudioFormatLinearPCM
-	desc.mFormatFlags = C.kAudioFormatSignedEndian | C.kAudioFormatFlagsCanonical
-	desc.mChannelsPerFrame = C.UInt32(channels)
-	desc.mBitsPerChannel = 32
-	desc.mBytesPerPacket = C.UInt32(channels * 4)
-	desc.mFramesPerPacket = 1
-	desc.mBytesPerFrame = C.UInt32(channels * 4)
-	desc.mReserved = 0
-
-	err := C.AudioUnitSetProperty(
-		v.unit,
-		C.kAudioUnitProperty_StreamDescription,
-		C.kAudioUnitScope_Input,
-		0,
-		unsafe.Pointer(&desc),
-		C.size_t(unsafe.Sizeof(desc)),
-	)
-	if err != 0 {
-		return fmt.Errorf("AudioUnitSetProperty: %d", err)
-	}
-
-	return nil
-}
-
-// Start 启动采集
 func (v *VoiceProcessingIO) Start() error {
-	if v == nil || v.unit == 0 {
-		return errors.New("unit 未初始化")
+	if v == nil || v.ctx == nil {
+		return errors.New("vpio closed")
 	}
-
-	err := C.AudioUnitStart(v.unit)
-	if err != 0 {
-		return fmt.Errorf("AudioUnitStart: %d", err)
+	if err := int32(C.vpio_start(v.ctx)); err != 0 {
+		return fmt.Errorf("AudioOutputUnitStart failed: OSStatus=%d (%s)", err, fourCC(err))
 	}
-
 	return nil
 }
 
-// Stop 停止采集
 func (v *VoiceProcessingIO) Stop() error {
-	if v == nil || v.unit == 0 {
-		return errors.New("unit 未初始化")
+	if v == nil || v.ctx == nil {
+		return errors.New("vpio closed")
 	}
-
-	err := C.AudioUnitStop(v.unit)
-	if err != 0 {
-		return fmt.Errorf("AudioUnitStop: %d", err)
+	if err := int32(C.vpio_stop(v.ctx)); err != 0 {
+		return fmt.Errorf("AudioOutputUnitStop failed: OSStatus=%d (%s)", err, fourCC(err))
 	}
-
 	return nil
 }
 
-// Read 读取音频样本
-func (v *VoiceProcessingIO) Read(samples []float32) (int, error) {
-	if v == nil || v.unit == 0 {
-		return 0, errors.New("unit 未初始化")
-	}
-
-	n := len(samples)
-	err := C.AudioUnitRender(
-		v.unit,
-		nil,
-		0,
-		0,
-		C.UInt32(n),
-		(*C.Float32)(unsafe.Pointer(&samples[0])),
-	)
-	if err != 0 {
-		return 0, fmt.Errorf("AudioUnitRender: %d", err)
-	}
-
-	return n, nil
-}
-
-// Write 播放音频样本
-func (v *VoiceProcessingIO) Write(samples []float32) error {
-	if v == nil || v.unit == 0 {
-		return errors.New("unit 未初始化")
-	}
-
-	n := len(samples)
-	err := C.AudioUnitRender(
-		v.unit,
-		nil,
-		0,
-		0,
-		C.UInt32(n),
-		(*C.Float32)(unsafe.Pointer(&samples[0])),
-	)
-	if err != 0 {
-		return fmt.Errorf("AudioUnitRender: %d", err)
-	}
-
-	return nil
-}
-
-// Close 关闭
 func (v *VoiceProcessingIO) Close() error {
-	if v == nil || v.unit == 0 {
+	if v == nil || v.ctx == nil {
 		return nil
 	}
-
-	err := C.AudioUnitUninitialize(v.unit)
-	if err != 0 {
-		return fmt.Errorf("AudioUnitUninitialize: %d", err)
-	}
-
-	C.DisposeAudioUnit(v.unit)
-	v.unit = 0
-
+	C.vpio_destroy(v.ctx)
+	v.ctx = nil
 	return nil
+}
+
+func (v *VoiceProcessingIO) SetBypass(bypass bool) error {
+	if v == nil || v.ctx == nil {
+		return errors.New("vpio closed")
+	}
+	b := 0
+	if bypass {
+		b = 1
+	}
+	if err := int32(C.vpio_set_bypass(v.ctx, C.int(b))); err != 0 {
+		return fmt.Errorf("vpio_set_bypass failed: OSStatus=%d", err)
+	}
+	return nil
+}
+
+func (v *VoiceProcessingIO) SetAGC(enable bool) error {
+	if v == nil || v.ctx == nil {
+		return errors.New("vpio closed")
+	}
+	b := 0
+	if enable {
+		b = 1
+	}
+	if err := int32(C.vpio_set_agc(v.ctx, C.int(b))); err != 0 {
+		return fmt.Errorf("vpio_set_agc failed: OSStatus=%d", err)
+	}
+	return nil
+}
+
+func (v *VoiceProcessingIO) ReadCapture(dst []int16) int {
+	if v == nil || v.ctx == nil || len(dst) == 0 {
+		return 0
+	}
+	return int(C.vpio_read_capture(v.ctx, (*C.int16_t)(unsafe.Pointer(&dst[0])), C.int(len(dst))))
+}
+
+func (v *VoiceProcessingIO) WritePlayback(src []int16) int {
+	if v == nil || v.ctx == nil || len(src) == 0 {
+		return 0
+	}
+	return int(C.vpio_write_playback(v.ctx, (*C.int16_t)(unsafe.Pointer(&src[0])), C.int(len(src))))
+}
+
+func (v *VoiceProcessingIO) FlushPlayback() {
+	if v == nil || v.ctx == nil {
+		return
+	}
+	C.vpio_flush_playback(v.ctx)
+}
+
+func (v *VoiceProcessingIO) PlaybackQueued() int {
+	if v == nil || v.ctx == nil {
+		return 0
+	}
+	return int(C.vpio_playback_queued(v.ctx))
+}
+
+func (v *VoiceProcessingIO) Stats() Stats {
+	if v == nil || v.ctx == nil {
+		return Stats{}
+	}
+	var s C.vpio_stats
+	C.vpio_get_stats(v.ctx, &s)
+	return Stats{
+		InputCallbacks:    uint64(s.input_callbacks),
+		OutputCallbacks:   uint64(s.output_callbacks),
+		CaptureFrames:     uint64(s.capture_frames),
+		PlaybackFrames:    uint64(s.playback_frames),
+		CaptureDrops:      uint64(s.capture_drops),
+		PlaybackUnderruns: uint64(s.playback_underruns),
+		LastInputErr:      int32(s.last_input_err),
+	}
+}
+
+func fourCC(code int32) string {
+	b := [4]byte{
+		byte(code >> 24),
+		byte(code >> 16),
+		byte(code >> 8),
+		byte(code),
+	}
+	for _, c := range b {
+		if c < 32 || c > 126 {
+			return fmt.Sprintf("0x%x", uint32(code))
+		}
+	}
+	return string(b[:])
 }

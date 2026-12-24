@@ -6,11 +6,11 @@
 
 ## Next Step
 
-Phase 1：初始化 `go.mod`，建立 `spikes/` 目录，先做 S1（macOS VoiceProcessingIO 经 cgo 采集和播放）。
+确认 Key Questions（首批 STT/LLM/TTS/Embedding 厂商、Go module 路径、WebSocket 允许策略），然后进入 Phase 2（骨架与连接：config、PostgreSQL 迁移、API、LiveKit 适配、Agent Manager、Echo Bot）。
 
 ## Current Phase
 
-Phase 1
+Phase 2
 
 ## Phases
 
@@ -18,16 +18,16 @@ Phase 1
 
 目标：在写正式代码前，确认设计 §11 列出的风险 1–4。每个 spike 都是放在 `spikes/<name>/` 的一次性代码，结论写进 findings.md。
 
-- [ ] S0 初始化仓库：`go mod init`、`.gitignore`、`docker-compose.yml`（LiveKit dev server + PostgreSQL 16 + pgvector）
-- [ ] S1 macOS 音频：cgo 封装 `VoiceProcessingIO`，同时采集和播放 48kHz 单声道；外放时验证回声消除效果、设备切换、麦克风权限（终端运行 vs `.app` bundle）
-- [ ] S1 降级方案：如果 S1 失败，评估 Swift/ObjC 音频层 + Go 主程序，或 PortAudio + 只支持耳机
-- [ ] S2 LiveKit Go SDK：客户端发布 Opus 音轨并订阅播放；Agent 订阅、解码出 PCM、发布自编码的音轨；DataChannel 收发；读取服务端签名的 participant metadata
-- [ ] S3 服务端 cgo：libopus 编解码、重采样库选型；WebRTC VAD 与 Silero VAD（ONNX）对比准确率、CPU 占用和容器构建难度
-- [ ] S4 模型服务：针对实际选用的 STT/LLM/TTS 厂商各做最小流式调用，测首字节/首段延迟、取消行为和音频格式
-- [ ] S5 端到端粗测：把 S1–S4 串起来测一次首段音频延迟，与 P50 ≤ 1.5s 目标对比
-- [ ] 根据结论修订设计文档（AEC 方案、VAD 选型、STT 模式、性能目标）
+- [x] S0 初始化仓库：`go mod init`、`.gitignore`、`docker-compose.yml`（LiveKit dev server + PostgreSQL 16 + pgvector）
+- [x] S1 macOS 音频：cgo 封装 `VoiceProcessingIO`，同时采集和播放 48kHz 单声道；外放时验证回声消除效果、设备切换、麦克风权限（终端运行 vs `.app` bundle）
+- [x] S1 降级方案：如果 S1 失败，评估 Swift/ObjC 音频层 + Go 主程序，或 PortAudio + 只支持耳机（S1 验证可行，无需降级）
+- [x] S2 LiveKit Go SDK：客户端发布 Opus 音轨并订阅播放；Agent 订阅、解码出 PCM、发布自编码的音轨；DataChannel 收发；读取服务端签名的 participant metadata
+- [x] S3 服务端 cgo：libopus 编解码、重采样库选型；WebRTC VAD 与 Silero VAD（ONNX）对比准确率、CPU 占用和容器构建难度
+- [x] S4 模型服务：针对实际选用的 STT/LLM/TTS 厂商各做最小流式调用，测首字节/首段延迟、取消行为和音频格式（流式协议与取消已用 mock 验证；真厂商首字节延迟待选定厂商后用 `-real-llm-url` 补测）
+- [x] S5 端到端粗测：把 S1–S4 串起来测一次首段音频延迟，与 P50 ≤ 1.5s 目标对比
+- [x] 根据结论修订设计文档（AEC 方案、VAD 选型、STT 模式、性能目标）
 - **退出标准：** 每个风险都有“可行/不可行 + 选定方案 + 实测数据”，记录在 findings.md
-- **Status:** in_progress
+- **Status:** complete
 
 ### Phase 2: 骨架与连接
 
@@ -101,11 +101,11 @@ Phase 1
 
 ## Key Questions
 
-1. 首批对接哪家 STT / LLM / TTS / Embedding 厂商？（Phase 1 S4 之前必须确定）
-2. `VoiceProcessingIO` 经 cgo 是否可行？不可行时选哪种降级方案？（S1）
-3. VAD 选 WebRTC VAD 还是 Silero？（S3）
-4. Go module 路径最终用什么？（目前占位为 `github.com/yourname/dolores`）
-5. 模型服务是否允许 WebSocket（经 HTTP 升级）？设计和 AGENTS.md 目前写的是允许，需要用户确认
+1. 首批对接哪家 STT / LLM / TTS / Embedding 厂商？（进入 Phase 3 之前必须确定，并补跑 S4 真实厂商探测）
+2. ~~`VoiceProcessingIO` 经 cgo 是否可行？~~ **已解决（S1）**：可行，采用 Go + cgo `VoiceProcessingIO` + C 无锁 SPSC 环缓冲，无需降级
+3. ~~VAD 选 WebRTC VAD 还是 Silero？~~ **已解决（S3）**：首版选 `go-webrtcvad`（监听 mode 2，播放打断 mode 3 + 能量门槛），经 `VAD` 接口保留升级 Silero VAD 路径
+4. Go module 路径最终用什么？（当前 `go.mod` 为 `github.com/yourname/dolores`，git remote 为 `github.com/feixiao/Dolores`）
+5. 模型服务是否允许 WebSocket（经 HTTP 升级）？S5 实测表明流式 WS STT 对达成 P50 ≤ 1.5s 非常关键
 
 ## Decisions Made
 
