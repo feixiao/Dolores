@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -329,6 +331,123 @@ LIMIT $2`
 	}
 	defer rows.Close()
 
+	var out []memory.MemoryFact
+	for rows.Next() {
+		var f memory.MemoryFact
+		if err := rows.Scan(
+			&f.ID, &f.AccountID, &f.Category, &f.Content,
+			&f.Confidence, &f.SourceSessionID, &f.SourceTurnSeq,
+			&f.CreatedAt, &f.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan fact: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func formatPGVector(v []float32) *string {
+	if len(v) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, f := range v {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatFloat(float64(f), 'g', 7, 32))
+	}
+	b.WriteByte(']')
+	s := b.String()
+	return &s
+}
+
+func (s *Store) UpsertFact(ctx context.Context, f memory.MemoryFact, extractedAt time.Time) (bool, error) {
+	acc, err := s.EnsureAccount(ctx, f.AccountID)
+	if err != nil {
+		return false, err
+	}
+	if !extractedAt.IsZero() && !acc.MemoryClearedAt.IsZero() && extractedAt.Before(acc.MemoryClearedAt) {
+		return false, nil
+	}
+	if f.Confidence <= 0 {
+		f.Confidence = 1.0
+	}
+	vecStr := formatPGVector(f.Embedding)
+	const q = `
+INSERT INTO memory_facts (id, account_id, category, content, embedding, confidence, source_session_id, source_turn_seq, updated_at)
+SELECT $1, a.id, $3, $4, $5::vector, $6, NULLIF($7, ''), $8, NOW()
+FROM accounts a
+WHERE a.id = $2 AND a.memory_cleared_at <= $9
+ON CONFLICT (id) DO UPDATE
+SET category = EXCLUDED.category,
+    content = EXCLUDED.content,
+    embedding = COALESCE(EXCLUDED.embedding, memory_facts.embedding),
+    confidence = EXCLUDED.confidence,
+    source_session_id = EXCLUDED.source_session_id,
+    source_turn_seq = EXCLUDED.source_turn_seq,
+    updated_at = NOW()
+WHERE memory_facts.account_id = EXCLUDED.account_id`
+	ts := extractedAt.UTC()
+	if extractedAt.IsZero() {
+		ts = time.Now().UTC()
+	}
+	tag, err := s.pool.Exec(ctx, q,
+		f.ID, f.AccountID, f.Category, f.Content, vecStr,
+		f.Confidence, f.SourceSessionID, f.SourceTurnSeq, ts,
+	)
+	if err != nil {
+		return false, fmt.Errorf("upsert fact: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (s *Store) DeleteFact(ctx context.Context, accountID, factID string) error {
+	const q = `DELETE FROM memory_facts WHERE account_id = $1 AND id = $2`
+	if _, err := s.pool.Exec(ctx, q, accountID, factID); err != nil {
+		return fmt.Errorf("delete fact: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) SearchFacts(ctx context.Context, accountID string, queryEmbedding []float32, topK int, minSimilarity float64) ([]memory.MemoryFact, error) {
+	if topK <= 0 {
+		topK = 5
+	}
+	if len(queryEmbedding) == 0 {
+		const q = `
+SELECT id, account_id, category, content, confidence, COALESCE(source_session_id, ''), source_turn_seq, created_at, updated_at
+FROM memory_facts
+WHERE account_id = $1
+ORDER BY confidence DESC, updated_at DESC
+LIMIT $2`
+		rows, err := s.pool.Query(ctx, q, accountID, topK)
+		if err != nil {
+			return nil, fmt.Errorf("search facts fallback: %w", err)
+		}
+		defer rows.Close()
+		return scanFacts(rows)
+	}
+
+	vecStr := formatPGVector(queryEmbedding)
+	const q = `
+SELECT id, account_id, category, content, confidence, COALESCE(source_session_id, ''), source_turn_seq, created_at, updated_at
+FROM memory_facts
+WHERE account_id = $1
+  AND embedding IS NOT NULL
+  AND (1 - (embedding <=> $2::vector)) >= $3
+ORDER BY embedding <=> $2::vector ASC
+LIMIT $4`
+	rows, err := s.pool.Query(ctx, q, accountID, *vecStr, minSimilarity, topK)
+	if err != nil {
+		return nil, fmt.Errorf("search facts vector: %w", err)
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
+func scanFacts(rows pgx.Rows) ([]memory.MemoryFact, error) {
 	var out []memory.MemoryFact
 	for rows.Next() {
 		var f memory.MemoryFact

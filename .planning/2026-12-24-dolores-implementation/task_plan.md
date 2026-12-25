@@ -6,11 +6,11 @@
 
 ## Next Step
 
-实现 Phase 5（PostgreSQL 持久记忆）：MemoryStore 仓储增强、PG 不可用降级重试、Embedding provider、长期事实提炼与 pgvector 检索、删除水位线。
+实现 Phase 6（可靠性与观测）：指标、脱敏结构化日志、有限重试、护栏、Dockerfile 容器镜像与端到端测试清单。
 
 ## Current Phase
 
-Phase 5
+Phase 6
 
 ## Phases
 
@@ -71,15 +71,15 @@ Phase 5
 
 ### Phase 5: PostgreSQL 持久记忆
 
-- [ ] `MemoryStore` 仓储：轮次/摘要写入（唯一约束保证幂等）、所有查询都带 `account_id`
-- [ ] 重连或重启后从 PG 恢复会话
-- [ ] PG 不可用时：有界重试队列、状态标记为"未持久化"、告警
-- [ ] `internal/provider/embedding`：接口和第一个适配器
-- [ ] 长期事实提炼：会话结束或每 N 轮异步执行，输出结构化事实；相似匹配后更新，矛盾时用新事实替换
-- [ ] 检索：pgvector Top-K + 相似度阈值；未配置 embedding 时降级为按时间/置信度注入；检索失败时降级为只用短期上下文
-- [ ] 删除：`DELETE /memory` 设置 `memory_cleared_at`，提炼任务写回前检查这个水位线；`DELETE /sessions/{id}`
+- [x] `MemoryStore` 仓储：轮次/摘要写入（唯一约束保证幂等）、所有查询都带 `account_id`
+- [x] 重连或重启后从 PG 恢复会话
+- [x] PG 不可用时：有界重试队列、状态标记为"未持久化"、告警
+- [x] `internal/provider/embedding`：接口和第一个适配器
+- [x] 长期事实提炼：会话结束或每 N 轮异步执行，输出结构化事实；相似匹配后更新，矛盾时用新事实替换
+- [x] 检索：pgvector Top-K + 相似度阈值；未配置 embedding 时降级为按时间/置信度注入；检索失败时降级为只用短期上下文
+- [x] 删除：`DELETE /memory` 设置 `memory_cleared_at`，提炼任务写回前检查这个水位线；`DELETE /sessions/{id}`
 - **退出标准：** 用真实 PG 的集成测试覆盖恢复、事务、幂等、账号隔离、删除和删除后不被写回；跨会话测试中能回忆起用户偏好
-- **Status:** pending
+- **Status:** complete
 
 ### Phase 6: 可靠性与观测
 

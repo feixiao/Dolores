@@ -3,7 +3,7 @@
 ## Session: 2026-12-24 ~ 2026-12-25
 
 ### Current Status
-- **Phase:** 4 - 多轮、打断与短期记忆（已完成，准备进入 Phase 5）
+- **Phase:** 5 - PostgreSQL 持久记忆（已完成，准备进入 Phase 6）
 - **Started:** 2026-12-24
 
 ### Actions Taken
@@ -39,6 +39,13 @@
   - `internal/conversation/pipeline.go`：串行会话状态机（`listening`/`thinking`/`speaking`，`turn_seq` 严格递增）、播放期自动切换 `VADModeBargeIn` + RMS 门限、`FeedPCM16k` 异步串行轮次执行与 `BargeInDuration` 持续语音打断确认、`turnVersion` 迟到数据丢弃、打断后仅记录 `Pacer.Progress()` 中实际已发句子并标记 `interrupted`、`ResetSession` 与 `Store` 恢复接线
   - `cmd/server/main.go` & `cmd/client/main_darwin.go`：向 `PipelineWorker` 注入 `memory.Store`；客户端手动 `[c]`/`[r]` 时立即本地 `FlushPlayback()` 并发送 `response.cancel`/`session.reset`
   - 单元测试：`internal/memory/context_test.go`、`internal/conversation/phase4_test.go`
+- **Phase 5 完成**：
+  - `internal/provider/embedding`：`Client` 接口、注册表与标准 `/v1/embeddings` `HTTPClient`（按 `index` 排序、兼容 LM Studio `bge-m3` / OpenAI）+ `embedding_test.go`
+  - `internal/memory/store.go` / `memstore.go` / `internal/storage/postgres/store.go`：扩展 `UpsertFact`（`memory_cleared_at` 水位线检查防陈旧写回）、`DeleteFact`、`SearchFacts`（pgvector 余弦相似度 Top-K + 阈值过滤；无 embedding 时降级按置信度/时间排序）
+  - `internal/memory/resilient.go`：`ResilientStore`（PG 不可用时有界重试队列、满队丢最旧并告警、`Unpersisted()` 状态、后台周期重试与关闭时 `Flush`）
+  - `internal/memory/longterm.go`：`LongTermManager`（结构化 JSON 事实提炼、高相似度 ≥0.85 原位更新/替换、检索失败降级为仅短期上下文）
+  - `internal/conversation/pipeline.go` & `cmd/server/main.go`：接入 `LongTermManager`、`Embedding` 配置映射、每 N 轮异步提炼、每轮检索注入与 `ResilientStore` 包装
+  - 单元测试：`internal/memory/longterm_test.go`、`internal/provider/embedding/embedding_test.go`
 
 ### Test Results
 | Test | Expected | Actual | Status |
@@ -52,6 +59,7 @@
 | S5 `go run ./spikes/s5-e2e -url ws://127.0.0.1:7880` | 端到端首段延迟 ≤ 1.5s，flush ≤ 300ms | infra-only `721.3ms`; realistic `1420.5ms`; `playback.flush` `1.20–2.28ms` | PASS |
 | Phase 3 `go vet ./... && go build ./... && go test ./...` | 全部编译、vet、单元测试与 mock provider 集成测试通过 | 覆盖 audio/httpx/stt/llm/tts/conversation/config/api/livekit/memory；mock E2E 记录首段延迟（`stt=16.7ms`, `llm_first_clause=12.0ms`, `tts_ttfb=42.1ms`, `first_audio=71.1ms`）；`TestPostgresStoreIntegration` 未设 DSN 跳过 | PASS |
 | Phase 4 `go test -race -count=1 ./internal/memory/... ./internal/conversation/...` | 状态机、多轮串行与恢复、插话打断与迟到丢弃、80%/50% 摘要水位、打断记忆语义无竞态通过 | 全部 PASS，无 race | PASS |
+| Phase 5 `go test -race -count=1 ./internal/memory/... ./internal/provider/embedding/... ./internal/conversation/...` | Embedding、ResilientStore 队列/恢复、事实提炼/替换、memory_cleared_at 水位线、检索降级无竞态通过 | 全部 PASS，无 race（12 个包全过） | PASS |
 
 ### Errors
 | Error | Resolution |

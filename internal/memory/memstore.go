@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -276,4 +277,130 @@ func (m *MemStore) ListFacts(_ context.Context, accountID string, limit int) ([]
 	out := make([]MemoryFact, len(src))
 	copy(out, src)
 	return out, nil
+}
+
+func (m *MemStore) UpsertFact(_ context.Context, f MemoryFact, extractedAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	acc, ok := m.accounts[f.AccountID]
+	if !ok {
+		acc = Account{
+			ID:              f.AccountID,
+			MemoryClearedAt: time.Unix(0, 0).UTC(),
+			CreatedAt:       time.Now().UTC(),
+		}
+		m.accounts[f.AccountID] = acc
+	}
+	if !extractedAt.IsZero() && !acc.MemoryClearedAt.IsZero() && extractedAt.Before(acc.MemoryClearedAt) {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = now
+	}
+	f.UpdatedAt = now
+	if f.Confidence <= 0 {
+		f.Confidence = 1.0
+	}
+
+	facts := m.facts[f.AccountID]
+	for i := range facts {
+		if facts[i].ID == f.ID {
+			f.CreatedAt = facts[i].CreatedAt
+			facts[i] = f
+			m.facts[f.AccountID] = facts
+			return true, nil
+		}
+	}
+	m.facts[f.AccountID] = append(facts, f)
+	return true, nil
+}
+
+func (m *MemStore) DeleteFact(_ context.Context, accountID, factID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	facts := m.facts[accountID]
+	for i := range facts {
+		if facts[i].ID == factID {
+			m.facts[accountID] = append(facts[:i], facts[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) SearchFacts(_ context.Context, accountID string, queryEmbedding []float32, topK int, minSimilarity float64) ([]MemoryFact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if topK <= 0 {
+		topK = 5
+	}
+	src := m.facts[accountID]
+	if len(src) == 0 {
+		return nil, nil
+	}
+
+	if len(queryEmbedding) == 0 {
+		out := make([]MemoryFact, len(src))
+		copy(out, src)
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Confidence != out[j].Confidence {
+				return out[i].Confidence > out[j].Confidence
+			}
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		})
+		if len(out) > topK {
+			out = out[:topK]
+		}
+		return out, nil
+	}
+
+	type scored struct {
+		fact MemoryFact
+		sim  float64
+	}
+	var matches []scored
+	for _, f := range src {
+		if len(f.Embedding) == 0 || len(f.Embedding) != len(queryEmbedding) {
+			continue
+		}
+		sim := CosineSimilarity(queryEmbedding, f.Embedding)
+		if sim >= minSimilarity {
+			matches = append(matches, scored{fact: f, sim: sim})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].sim != matches[j].sim {
+			return matches[i].sim > matches[j].sim
+		}
+		return matches[i].fact.UpdatedAt.After(matches[j].fact.UpdatedAt)
+	})
+	if len(matches) > topK {
+		matches = matches[:topK]
+	}
+	out := make([]MemoryFact, len(matches))
+	for i, s := range matches {
+		out[i] = s.fact
+	}
+	return out, nil
+}
+
+// CosineSimilarity computes cosine similarity between two equal-length float32 vectors.
+func CosineSimilarity(a, b []float32) float64 {
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		fa, fb := float64(a[i]), float64(b[i])
+		dot += fa * fb
+		na += fa * fa
+		nb += fb * fb
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }

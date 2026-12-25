@@ -92,4 +92,11 @@ type Store interface {
 
 	ClearAccountMemory(ctx context.Context, accountID string, clearedAt time.Time) error
 	ListFacts(ctx context.Context, accountID string, limit int) ([]MemoryFact, error)
+	// UpsertFact inserts or updates a long-term memory fact if extractedAt is not older than
+	// the account's memory_cleared_at watermark. Returns (false, nil) when skipped due to watermark.
+	UpsertFact(ctx context.Context, f MemoryFact, extractedAt time.Time) (bool, error)
+	DeleteFact(ctx context.Context, accountID, factID string) error
+	// SearchFacts retrieves up to topK facts for accountID with cosine similarity >= minSimilarity.
+	// When queryEmbedding is empty, degrades to ordering by confidence and recency.
+	SearchFacts(ctx context.Context, accountID string, queryEmbedding []float32, topK int, minSimilarity float64) ([]MemoryFact, error)
 }

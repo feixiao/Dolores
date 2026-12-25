@@ -25,6 +25,7 @@ import (
 	"github.com/feixiao/Dolores/internal/config"
 	"github.com/feixiao/Dolores/internal/livekit"
 	"github.com/feixiao/Dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/provider/embedding"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 	"github.com/feixiao/Dolores/internal/provider/llm"
 	"github.com/feixiao/Dolores/internal/provider/stt"
@@ -99,11 +100,15 @@ type PipelineConfig struct {
 	MaxTTSConcurrency int    // bounded TTS concurrency per turn (default 3)
 	SystemPrompt      string // optional system prompt
 
-	// Short-term memory & rolling summary settings
-	ShortTermTokenBudget int
-	SummaryHighWatermark float64
-	SummaryLowWatermark  float64
-	SummaryLLM           *llm.Config // optional dedicated LLM for background rolling summary
+	// Short-term & long-term memory settings
+	ShortTermTokenBudget   int
+	SummaryHighWatermark   float64
+	SummaryLowWatermark    float64
+	LongTermTopK           int
+	LongTermMinSimilarity  float64
+	FactExtractEveryNTurns int               // async fact extraction cadence (default 4)
+	SummaryLLM             *llm.Config       // optional dedicated LLM for background rolling summary
+	Embedding              *embedding.Config // optional embedding provider for pgvector retrieval
 
 	STT stt.Config
 	LLM llm.Config
@@ -111,9 +116,11 @@ type PipelineConfig struct {
 
 	// Optional injected dependencies (primarily for testing and server wiring).
 	Store            memory.Store
+	LongTerm         *memory.LongTermManager
 	STTClient        stt.Transcriber
 	LLMClient        llm.Client
 	SummaryLLMClient llm.Client
+	EmbeddingClient  embedding.Client
 	TTSClient        tts.Client
 	VAD              audio.VAD
 	FrameWriter      audio.FrameWriter
@@ -148,9 +155,11 @@ func PipelineConfigFromAppConfig(cfg *config.Config) (PipelineConfig, error) {
 		MaxLLMTokens:         cfg.Guardrails.MaxLLMTokens,
 		MaxTTSChars:          cfg.Guardrails.MaxTTSChars,
 		MaxTTSConcurrency:    cfg.Guardrails.MaxProviderConcurrencyPerSes,
-		ShortTermTokenBudget: cfg.Memory.ShortTermTokenBudget,
-		SummaryHighWatermark: cfg.Memory.SummaryHighWatermark,
-		SummaryLowWatermark:  cfg.Memory.SummaryLowWatermark,
+		ShortTermTokenBudget:  cfg.Memory.ShortTermTokenBudget,
+		SummaryHighWatermark:  cfg.Memory.SummaryHighWatermark,
+		SummaryLowWatermark:   cfg.Memory.SummaryLowWatermark,
+		LongTermTopK:          cfg.Memory.LongTermTopK,
+		LongTermMinSimilarity: cfg.Memory.LongTermMinSimilarity,
 		STT: stt.Config{
 			Provider:             sttCfg.Kind,
 			Endpoint:             sttCfg.Endpoint,
@@ -207,6 +216,21 @@ func PipelineConfigFromAppConfig(cfg *config.Config) (PipelineConfig, error) {
 		}
 	}
 
+	if cfg.Providers.Embedding != nil {
+		e := cfg.Providers.Embedding
+		pcfg.Embedding = &embedding.Config{
+			Provider:         e.Kind,
+			Endpoint:         e.Endpoint,
+			APIKey:           e.APIKey,
+			Model:            e.Model,
+			ConnectTimeout:   e.ConnectTimeout,
+			FirstByteTimeout: e.FirstByteTimeout,
+			RequestTimeout:   e.RequestTimeout,
+			MaxResponseBytes: e.MaxResponseBytes,
+			Extra:            e.Extra,
+		}
+	}
+
 	return pcfg, nil
 }
 
@@ -224,6 +248,7 @@ type Pipeline struct {
 	pacer     *audio.Pacer
 	cleaner   *TextCleaner
 	shortTerm *memory.ShortTermContext
+	longTerm  *memory.LongTermManager
 	store     memory.Store
 	logger    *slog.Logger
 
@@ -287,6 +312,9 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 	}
 	if cfg.MaxTTSConcurrency <= 0 {
 		cfg.MaxTTSConcurrency = 3
+	}
+	if cfg.FactExtractEveryNTurns <= 0 {
+		cfg.FactExtractEveryNTurns = 4
 	}
 	if cfg.SessionID == "" {
 		cfg.SessionID = "session-default"
@@ -370,6 +398,30 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 		LowWatermark:  cfg.SummaryLowWatermark,
 		Summarizer:    memory.NewLLMSummarizer(sumClient, sumModel),
 	})
+
+	// Wire LongTermManager when Store is present
+	if cfg.LongTerm != nil {
+		p.longTerm = cfg.LongTerm
+	} else if p.store != nil {
+		embClient := cfg.EmbeddingClient
+		if embClient == nil && cfg.Embedding != nil {
+			ec, err := embedding.New(*cfg.Embedding)
+			if err != nil {
+				logger.Warn("init embedding provider failed; long-term retrieval will degrade to recency/confidence", "err", err)
+			} else {
+				embClient = ec
+			}
+		}
+		p.longTerm = memory.NewLongTermManager(memory.LongTermConfig{
+			Store:         p.store,
+			LLM:           sumClient,
+			LLMModel:      sumModel,
+			Embedding:     embClient,
+			TopK:          cfg.LongTermTopK,
+			MinSimilarity: cfg.LongTermMinSimilarity,
+			Logger:        logger,
+		})
+	}
 
 	// Resume prior turns & summary from store when available
 	if p.store != nil && p.accountID != "" && p.sessionID != "" {
@@ -645,9 +697,15 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 	})
 	p.setState(livekit.StateThinking)
 
-	// Build chat messages from short-term context (includes system prompt, rolling summary,
-	// prior turns with [interrupted by user] annotations, and the just-recorded user turn).
+	// Build chat messages from short-term context + retrieved long-term facts (degrading gracefully on error).
 	msgs := p.shortTerm.BuildMessages("")
+	if p.longTerm != nil && p.accountID != "" {
+		if facts := p.longTerm.Retrieve(turnCtx, p.accountID, transcript); len(facts) > 0 {
+			if block := memory.FormatFactsForPrompt(facts); block != "" {
+				msgs = append([]llm.ChatMessage{{Role: "system", Content: block}}, msgs...)
+			}
+		}
+	}
 	req := &llm.ChatRequest{
 		Messages:  msgs,
 		Model:     p.cfg.LLM.Model,
@@ -1018,6 +1076,20 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 				_ = p.store.UpsertSummary(sumCtx, *sum)
 			}
 		}()
+	}
+
+	// Trigger async long-term fact extraction every N turns.
+	if p.longTerm != nil && p.accountID != "" && turnSeq%p.cfg.FactExtractEveryNTurns == 0 {
+		_, _, snapshotTurns := p.shortTerm.Snapshot()
+		p.bgWG.Add(1)
+		go func(turnsCopy []memory.Turn) {
+			defer p.bgWG.Done()
+			extCtx, extCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer extCancel()
+			if _, err := p.longTerm.ExtractAndStore(extCtx, p.accountID, p.sessionID, turnsCopy); err != nil {
+				p.logger.Warn("long-term fact extraction failed", "session_id", p.sessionID, "err", httpx.SanitizeString(err.Error()))
+			}
+		}(snapshotTurns)
 	}
 
 	p.setState(livekit.StateListening)

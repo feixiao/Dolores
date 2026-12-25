@@ -50,7 +50,7 @@ func main() {
 			logger.Error("postgres initialization failed", "err", err)
 			os.Exit(1)
 		}
-		store = pgStore
+		store = memory.NewResilientStore(pgStore, memory.ResilientConfig{Logger: logger})
 	case "memory":
 		store = memory.NewMemStore()
 		logger.Warn("running with in-memory store (postgres.mode=memory)")
