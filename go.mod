@@ -1,4 +1,4 @@
-module github.com/yourname/dolores
+module github.com/feixiao/Dolores
 
 go 1.27.5
 

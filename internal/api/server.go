@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/yourname/dolores/internal/config"
-	"github.com/yourname/dolores/internal/livekit"
-	"github.com/yourname/dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/config"
+	"github.com/feixiao/Dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/memory"
 )
 
 // AgentDispatcher manages in-process LiveKit Agent workers per session.

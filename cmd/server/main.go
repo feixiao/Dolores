@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yourname/dolores/internal/api"
-	"github.com/yourname/dolores/internal/config"
-	"github.com/yourname/dolores/internal/conversation"
-	"github.com/yourname/dolores/internal/livekit"
-	"github.com/yourname/dolores/internal/memory"
-	"github.com/yourname/dolores/internal/storage/postgres"
+	"github.com/feixiao/Dolores/internal/api"
+	"github.com/feixiao/Dolores/internal/config"
+	"github.com/feixiao/Dolores/internal/conversation"
+	"github.com/feixiao/Dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/storage/postgres"
 )
 
 func main() {
@@ -70,7 +70,13 @@ func main() {
 
 	workerFn := conversation.EchoWorker
 	if !cfg.Session.EchoMode {
-		logger.Info("echo_mode=false; using EchoWorker placeholder until Phase 3 pipeline is wired")
+		pcfg, err := conversation.PipelineConfigFromAppConfig(cfg)
+		if err != nil {
+			logger.Error("pipeline config failed", "err", err)
+			os.Exit(1)
+		}
+		pcfg.Store = store
+		workerFn = conversation.NewPipelineWorker(pcfg)
 	}
 	agentMgr := conversation.NewAgentManager(
 		cfg.LiveKit.URL,

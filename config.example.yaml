@@ -57,26 +57,27 @@ guardrails:
   max_tts_chars: 2000
   max_provider_concurrency_per_session: 3
 
-# Optional in Phase 2 (Echo Bot); configured in Phase 3+
-# providers:
-#   stt:
-#     kind: "custom-ws"
-#     endpoint: "wss://stt.example.com/v1/stream"
-#     api_key: "${STT_API_KEY}"
-#     model: "nova-2"
-#     transport: "websocket"
-#     sample_rate: 16000
-#   llm:
-#     kind: "custom-sse"
-#     endpoint: "https://llm.example.com/v1/chat/completions"
-#     api_key: "${LLM_API_KEY}"
-#     model: "your-model"
-#     transport: "sse"
-#   tts:
-#     kind: "custom-chunked"
-#     endpoint: "https://tts.example.com/v1/synthesize"
-#     api_key: "${TTS_API_KEY}"
-#     voice: "default"
-#     transport: "chunked"
-#     audio_format: "pcm_s16le"
-#     sample_rate: 24000
+# Provider configuration for Phase 3+ (STT/LLM/TTS)
+providers:
+  stt:
+    kind: "sherpa-onnx-ws"
+    endpoint: "ws://localhost:8080"
+    api_key: "${STT_API_KEY:-}"
+    model: "sherpa-onnx-streaming-zh"
+    language: "zh"
+    sample_rate: 16000
+  llm:
+    kind: "openai"
+    endpoint: "http://localhost:1234/v1/chat/completions"
+    api_key: "${LLM_API_KEY:-}"
+    model: "gpt-4o"
+    transport: "sse"
+  tts:
+    kind: "custom-chunked"
+    endpoint: "http://localhost:5000/v1/audio/speech"
+    api_key: "${TTS_API_KEY:-}"
+    model: "tts-1"
+    voice: "alloy"
+    transport: "chunked"
+    audio_format: "pcm"
+    sample_rate: 24000

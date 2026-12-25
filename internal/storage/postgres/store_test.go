@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/yourname/dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/memory"
 )
 
 func TestMigrationsEmbedded(t *testing.T) {

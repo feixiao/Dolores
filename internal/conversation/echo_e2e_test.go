@@ -22,12 +22,12 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
-	"github.com/yourname/dolores/internal/api"
-	"github.com/yourname/dolores/internal/audio"
-	"github.com/yourname/dolores/internal/config"
-	"github.com/yourname/dolores/internal/conversation"
-	"github.com/yourname/dolores/internal/livekit"
-	"github.com/yourname/dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/api"
+	"github.com/feixiao/Dolores/internal/audio"
+	"github.com/feixiao/Dolores/internal/config"
+	"github.com/feixiao/Dolores/internal/conversation"
+	"github.com/feixiao/Dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/memory"
 )
 
 func TestAgentManagerLifecycleAndIdleClose(t *testing.T) {

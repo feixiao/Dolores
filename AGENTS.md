@@ -68,7 +68,7 @@ go vet ./...
 ```
 
 ## Code Conventions & Common Patterns
-- **Module path**: `github.com/yourname/dolores` (update as needed).
+- **Module path**: `github.com/feixiao/Dolores`.
 - **Configuration**: YAML files with environment variable expansion for secrets. Model endpoints and credentials, conversation context limits, and memory retention/storage settings should be configurable.
 - **Provider abstraction**: Each model type (STT/LLM/TTS) exposes a common interface with provider-specific implementations. Keep endpoint, authentication, model identifier, and provider-specific options configurable; do not bake in OpenAI defaults or wire formats.
 - **Error handling**: Wrap provider errors with context; return typed errors for retry/fallback logic.

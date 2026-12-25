@@ -26,8 +26,8 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
-	"github.com/yourname/dolores/internal/audio"
-	"github.com/yourname/dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/audio"
+	"github.com/feixiao/Dolores/internal/livekit"
 )
 
 type authTokenResp struct {
@@ -349,11 +349,13 @@ func main() {
 				muted.Store(next)
 				fmt.Printf("[mic] muted=%v\n", next)
 			case "c", "/cancel":
+				vpio.FlushPlayback()
 				if r != nil {
 					env, _ := livekit.NewEnvelope(livekit.EventResponseCancel, sess.SessionID, 0, int(seqNum.Add(1)), livekit.ResponseCancelPayload{Reason: "manual"})
 					_ = livekit.PublishReliableEvent(r.LocalParticipant, env)
 				}
 			case "r", "/reset":
+				vpio.FlushPlayback()
 				if r != nil {
 					env, _ := livekit.NewEnvelope(livekit.EventSessionReset, sess.SessionID, 0, int(seqNum.Add(1)), livekit.SessionResetPayload{})
 					_ = livekit.PublishReliableEvent(r.LocalParticipant, env)

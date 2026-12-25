@@ -109,6 +109,7 @@ type ProviderConfig struct {
 	APIKey           string         `yaml:"api_key"`
 	Model            string         `yaml:"model"`
 	Voice            string         `yaml:"voice"`
+	Language         string         `yaml:"language"`
 	Transport        string         `yaml:"transport"` // "http", "sse", "chunked", "websocket"
 	AudioFormat      string         `yaml:"audio_format"`
 	SampleRate       int            `yaml:"sample_rate"`

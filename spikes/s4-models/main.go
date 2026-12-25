@@ -22,7 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/yourname/dolores/spikes/s4-models/mockserver"
+	"github.com/feixiao/Dolores/spikes/s4-models/mockserver"
 )
 
 func main() {

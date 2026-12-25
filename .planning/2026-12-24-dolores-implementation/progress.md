@@ -1,9 +1,9 @@
 # Progress Log
 
-## Session: 2026-12-24
+## Session: 2026-12-24 ~ 2026-12-25
 
 ### Current Status
-- **Phase:** 2 - 骨架与连接（全部完成，已通过单元测试与 LiveKit Echo Bot 端到端集成测试；待确认首批模型厂商后进入 Phase 3）
+- **Phase:** 4 - 多轮、打断与短期记忆（已完成，准备进入 Phase 5）
 - **Started:** 2026-12-24
 
 ### Actions Taken
@@ -24,6 +24,21 @@
   - `internal/audio`：跨平台 `libopus` 编解码 + `//go:build darwin` 隔离的 `VoiceProcessingIO` cgo 封装
   - `internal/api`：可替换 `Authenticator`（API key 换短时 HS256 JWT）、每账号限流、并发会话上限、`POST /auth/token`、`POST /sessions`、`POST /sessions/{id}/token`、`DELETE /sessions/{id}`、`DELETE /memory`、`GET /healthz`
   - `internal/conversation`、`cmd/server`、`cmd/client`：`AgentManager`、`EchoWorker`（校验 metadata、Opus 解码→重编码回声、`response.cancel`/`session.reset`→`playback.flush`、空闲超时退出）、服务端优雅关闭与 macOS 客户端
+- **Phase 3 完成**：
+  - Go module 路径统一迁移至 `github.com/feixiao/Dolores`
+  - `internal/audio`：`SoxrResampler`（`SOXR_MQ` + 同采样率 passthrough）、`VAD` 接口 + `WebRTCVAD` / `EnergyVAD`、`Pacer`（20ms 节拍 Opus 推流 + `SentenceProgress` 进度记录 + `Flush`/`ResetTurn`）
+  - `internal/provider/httpx`：共享 HTTP 连接池、连接/首字节/整体超时、最大响应大小、context 取消、大行无 64KB 限制的 `ReadSSE`、`DialWS`、类型化 `ProviderError`（可重试/不可重试）、`SanitizeString`/`RedactURL`/`RedactHeaders` 日志脱敏
+  - `internal/provider/stt`：`Transcriber` 接口 + 注册表、`WSClient`（`sherpa-onnx-ws` float32/int16 流式 + 实时 partial 回调 + `MaxUtteranceDuration` 截断）、`HTTPClient`（`segmented-http` 标准 44B WAV multipart / raw PCM 上传 + 轮次后重置缓冲）
+  - `internal/provider/llm`：`Client` 接口 + 注册表、`SSEClient`（标准 OpenAI 兼容 SSE Chat Completions + usage 解析 + 流式取消）
+  - `internal/provider/tts`：`Client` 接口 + 注册表、`HTTPClient`（`Synthesize`/`SynthesizeStream` HTTP Chunked PCM 流式 + WAV 头自动剥离与采样率识别 + 奇数字节对齐）
+  - `internal/conversation`：`SentenceSplitter`（中英文流式分句、首子句提前切分、小数点/缩写/URL/省略号保护）、`TextCleaner`（去代码块/Markdown/URL/emoji）、`Pipeline` 单轮语音闭环（有界上行队列丢帧计数 → Opus 解码 → 16kHz → VAD → STT → LLM SSE → 有限并发有序 TTS → 48kHz → 20ms Pacer → LiveKit 音轨；TTS 失败文本回退；`state.changed`/`transcript.user`/`assistant.text`/`error`/`playback.flush` 事件；首段延迟与分阶段 `TurnMetrics`）
+  - `cmd/server/main.go` & `internal/config` & `config.example.yaml`：`PipelineConfigFromAppConfig` + `NewPipelineWorker` 接线与配置示例
+  - 单元测试 & mock provider 集成测试：`internal/audio/pipeline_audio_test.go`、`internal/provider/httpx/httpx_test.go`、`internal/provider/stt/stt_test.go`、`internal/provider/llm/llm_test.go`、`internal/provider/tts/tts_test.go`、`internal/conversation/pipeline_test.go`
+- **Phase 4 完成**：
+  - `internal/memory/context.go`：`ShortTermContext`（中英文混合字符启发式 token 估算 + LLM `prompt_tokens` EMA 校准、80%/50% 水位后台滚动摘要、支持独立 `summary_llm`、重置代际防陈旧摘要写回、`[interrupted by user]` 标注与 `Load` 恢复）
+  - `internal/conversation/pipeline.go`：串行会话状态机（`listening`/`thinking`/`speaking`，`turn_seq` 严格递增）、播放期自动切换 `VADModeBargeIn` + RMS 门限、`FeedPCM16k` 异步串行轮次执行与 `BargeInDuration` 持续语音打断确认、`turnVersion` 迟到数据丢弃、打断后仅记录 `Pacer.Progress()` 中实际已发句子并标记 `interrupted`、`ResetSession` 与 `Store` 恢复接线
+  - `cmd/server/main.go` & `cmd/client/main_darwin.go`：向 `PipelineWorker` 注入 `memory.Store`；客户端手动 `[c]`/`[r]` 时立即本地 `FlushPlayback()` 并发送 `response.cancel`/`session.reset`
+  - 单元测试：`internal/memory/context_test.go`、`internal/conversation/phase4_test.go`
 
 ### Test Results
 | Test | Expected | Actual | Status |
@@ -35,7 +50,8 @@
 | S3 `go run ./spikes/s3-codec` | 测得 libopus、3 种重采样器、WebRTC VAD 延迟与 CPU | opus 98/21µs (11.9% 20x CPU); soxr 6.6/5.5µs (84.1 dB, 1.21% CPU); webrtcvad 1.8µs (0.18% CPU) | PASS |
 | S4 `go run ./spikes/s4-models` | WS/SSE/Chunked 流式及 context 取消生效 | LLM/TTS 取消中断 121µs / 134µs，服务端均观测到取消 | PASS |
 | S5 `go run ./spikes/s5-e2e -url ws://127.0.0.1:7880` | 端到端首段延迟 ≤ 1.5s，flush ≤ 300ms | infra-only `721.3ms`; realistic `1420.5ms`; `playback.flush` `1.20–2.28ms` | PASS |
-| `go test ./internal/...` (`config`/`memory`/`livekit`/`audio`/`api`/`conversation`/`postgres`) | 配置校验、账号隔离、JWT、Opus、DataChannel、Echo Bot E2E 全通过 | 7 个包全部 PASS（`TestPostgresStoreIntegration` 因未设 `DOLORES_TEST_PG_DSN` 跳过） | PASS |
+| Phase 3 `go vet ./... && go build ./... && go test ./...` | 全部编译、vet、单元测试与 mock provider 集成测试通过 | 覆盖 audio/httpx/stt/llm/tts/conversation/config/api/livekit/memory；mock E2E 记录首段延迟（`stt=16.7ms`, `llm_first_clause=12.0ms`, `tts_ttfb=42.1ms`, `first_audio=71.1ms`）；`TestPostgresStoreIntegration` 未设 DSN 跳过 | PASS |
+| Phase 4 `go test -race -count=1 ./internal/memory/... ./internal/conversation/...` | 状态机、多轮串行与恢复、插话打断与迟到丢弃、80%/50% 摘要水位、打断记忆语义无竞态通过 | 全部 PASS，无 race | PASS |
 
 ### Errors
 | Error | Resolution |
@@ -44,3 +60,4 @@
 | 早期 S1 使用错误 AudioUnit C 符号 | 改用 AudioToolbox 标准 C API 并重写 `vpio.c`/`vpio.h`/`voi.go` |
 | 阿里云 GOPROXY 下载 `server-sdk-go/v2` zip 损坏 | 切换 `GOPROXY=https://proxy.golang.org,direct` |
 | Opus SDP `Channels: 1` 协商失败 | 遵循 RFC 7587 改为 `Channels: 2` |
+| `TestSoxrResamplerDownUpAndPassthrough` 首块输出 1051 samples | `SOXR_MQ` 存在初始滤波器群延迟；改为预热一帧后验证稳态 3:1 / 1:2 比例与 RMS |

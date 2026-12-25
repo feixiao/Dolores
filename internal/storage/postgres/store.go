@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/yourname/dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/memory"
 )
 
 // Store implements memory.Store backed by PostgreSQL + pgvector.

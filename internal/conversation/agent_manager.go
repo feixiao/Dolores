@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yourname/dolores/internal/livekit"
-	"github.com/yourname/dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/memory"
 )
 
 type WorkerConfig struct {
@@ -18,12 +18,20 @@ type WorkerConfig struct {
 	RoomName    string
 	LiveKitURL  string
 	AgentToken  string
+	SampleRate  int
+	Channels    int
+	FrameDuration time.Duration
+	VADThreshold float64
 	IdleTimeout time.Duration
 	Logger      *slog.Logger
 	Ready       func()
 }
 
-type WorkerFunc func(ctx context.Context, cfg WorkerConfig) error
+// WorkerFunction is the function type for workers.
+type WorkerFunction func(ctx context.Context, cfg WorkerConfig) error
+
+// WorkerFunc is the function type for workers (alias for WorkerFunction).
+type WorkerFunc = WorkerFunction
 
 type managedAgent struct {
 	accountID string

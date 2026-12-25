@@ -13,8 +13,8 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
-	"github.com/yourname/dolores/internal/audio"
-	"github.com/yourname/dolores/internal/livekit"
+	"github.com/feixiao/Dolores/internal/audio"
+	"github.com/feixiao/Dolores/internal/livekit"
 )
 
 // EchoWorker joins a LiveKit room as the session Agent, verifies the user's

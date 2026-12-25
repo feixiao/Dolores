@@ -16,7 +16,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/yourname/dolores/spikes/s1-audio/audio"
+	"github.com/feixiao/Dolores/spikes/s1-audio/audio"
 )
 
 func main() {

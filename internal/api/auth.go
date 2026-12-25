@@ -12,7 +12,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
-	"github.com/yourname/dolores/internal/config"
+	"github.com/feixiao/Dolores/internal/config"
 )
 
 var (

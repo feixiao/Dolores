@@ -34,6 +34,8 @@
 | 打断后只记录已发送的句子，并标记 `interrupted` | 让 LLM 知道用户实际听到了哪些内容 |
 | 用 `memory_cleared_at` 水位线 | 防止删除记忆后被在途的提炼任务写回 |
 | `(session_id, turn_seq, role)` 唯一约束 | 重试写入保持幂等 |
+| 首批模型栈面向 Mac Studio M4 Max 128G 自托管开源方案 | STT：`sherpa-onnx` WS + 分段 HTTP；LLM & Embedding：LM Studio（标准 SSE `/v1/chat/completions` & `/v1/embeddings`，零改代码可迁至 llama-server / vLLM）；TTS：标准 HTTP Chunked PCM |
+| Go module 路径定为 `github.com/feixiao/Dolores` | 与 git remote 保持一致 |
 
 ## Spike Results
 

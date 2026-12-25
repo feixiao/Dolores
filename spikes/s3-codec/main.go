@@ -17,8 +17,8 @@ import (
 
 	webrtcvad "github.com/maxhawkins/go-webrtcvad"
 
-	"github.com/yourname/dolores/spikes/s3-codec/opus"
-	"github.com/yourname/dolores/spikes/s3-codec/resample"
+	"github.com/feixiao/Dolores/spikes/s3-codec/opus"
+	"github.com/feixiao/Dolores/spikes/s3-codec/resample"
 )
 
 func main() {

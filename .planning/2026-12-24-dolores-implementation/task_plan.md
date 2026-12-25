@@ -6,11 +6,11 @@
 
 ## Next Step
 
-确认首批 STT/LLM/TTS/Embedding 厂商并补跑 S4 真实厂商探测（及可选确认 Go module 路径），然后进入 Phase 3（单轮语音闭环：音频管线、可配置 STT/LLM/TTS provider、分句与 20ms pacing）。
+实现 Phase 5（PostgreSQL 持久记忆）：MemoryStore 仓储增强、PG 不可用降级重试、Embedding provider、长期事实提炼与 pgvector 检索、删除水位线。
 
 ## Current Phase
 
-Phase 3
+Phase 5
 
 ## Phases
 
@@ -44,36 +44,36 @@ Phase 3
 
 ### Phase 3: 单轮语音闭环
 
-- [ ] `internal/audio`：Opus 编解码、重采样、`VAD` 接口及选定实现、20ms 节拍推流器（记录每句发送进度）
-- [ ] 上行管线：WebRTC 读取 goroutine → 有界 channel（满了就丢帧并计数）→ 解码 → 16kHz → VAD → STT
-- [ ] `internal/provider/stt`：接口（流式 partial/final 事件 + 分段模式）、注册表、第一个厂商适配器、单轮最长发言截断
-- [ ] `internal/provider/llm`：接口（流式文本增量、usage）、注册表、第一个厂商适配器
-- [ ] `internal/provider/tts`：接口（流式音频块、格式声明）、注册表、第一个厂商适配器
-- [ ] 公共 HTTP 层：连接复用、连接/首字节/整体超时、最大响应大小、context 取消、SSE 和 WebSocket 辅助工具、类型化错误（可重试/不可重试）、日志脱敏
-- [ ] `internal/conversation` 分句器：中英文标点切分，避开小数点/缩写/URL，首句提前切，Markdown/emoji/URL 清洗
-- [ ] 下行管线：有限并发 TTS → 按句序号排序 → 解码/重采样 48kHz → 推流器 → 机器人音轨
-- [ ] 事件：`state.changed`、`transcript.user`、`assistant.text`、`error`
-- [ ] TTS 失败时发送文本回退
+- [x] `internal/audio`：Opus 编解码、重采样、`VAD` 接口及选定实现、20ms 节拍推流器（记录每句发送进度）
+- [x] 上行管线：WebRTC 读取 goroutine → 有界 channel（满了就丢帧并计数）→ 解码 → 16kHz → VAD → STT
+- [x] `internal/provider/stt`：接口（流式 partial/final 事件 + 分段模式）、注册表、第一个厂商适配器、单轮最长发言截断
+- [x] `internal/provider/llm`：接口（流式文本增量、usage）、注册表、第一个厂商适配器
+- [x] `internal/provider/tts`：接口（流式音频块、格式声明）、注册表、第一个厂商适配器
+- [x] 公共 HTTP 层：连接复用、连接/首字节/整体超时、最大响应大小、context 取消、SSE 和 WebSocket 辅助工具、类型化错误（可重试/不可重试）、日志脱敏
+- [x] `internal/conversation` 分句器：中英文标点切分，避开小数点/缩写/URL，首句提前切，Markdown/emoji/URL 清洗
+- [x] 下行管线：有限并发 TTS → 按句序号排序 → 解码/重采样 48kHz → 推流器 → 机器人音轨
+- [x] 事件：`state.changed`、`transcript.user`、`assistant.text`、`error`
+- [x] TTS 失败时发送文本回退
 - **退出标准：** 说一句话能听到回答；mock provider 集成测试覆盖流式、超时和错误路径；记录首段延迟指标
-- **Status:** pending
+- **Status:** complete
 
 ### Phase 4: 多轮、打断与短期记忆
 
-- [ ] 会话状态机：`listening` / `thinking` / `speaking`，每个会话单独一个 goroutine 串行处理，`turn_seq` 严格递增
-- [ ] 插话：播放期间提高 VAD 门槛；确认条件为语音持续时长（可选再要求 STT partial 非空）；取消 LLM/TTS context，清空服务端队列，发送 `playback.flush`，轮次版本号递增，迟到数据丢弃
-- [ ] 客户端：可清空的播放缓冲，处理 `playback.flush`；支持 `response.cancel` / `session.reset`
-- [ ] 打断后的记忆语义：只记录已发送的句子，标记 `interrupted`，向 LLM 呈现时加标注
-- [ ] `internal/memory` 短期上下文：字符启发式估算 token 并用 usage 校准；高水位 80% / 低水位 50% 后台滚动摘要；摘要可使用独立的 LLM provider
-- [ ] 会话重置、超时清理、断连后在保留窗口内恢复（暂时只在内存中）
-- [ ] 护栏：最长回答长度、每会话 provider 调用并发上限
+- [x] 会话状态机：`listening` / `thinking` / `speaking`，每个会话单独一个 goroutine 串行处理，`turn_seq` 严格递增
+- [x] 插话：播放期间提高 VAD 门槛；确认条件为语音持续时长（可选再要求 STT partial 非空）；取消 LLM/TTS context，清空服务端队列，发送 `playback.flush`，轮次版本号递增，迟到数据丢弃
+- [x] 客户端：可清空的播放缓冲，处理 `playback.flush`；支持 `response.cancel` / `session.reset`
+- [x] 打断后的记忆语义：只记录已发送的句子，标记 `interrupted`，向 LLM 呈现时加标注
+- [x] `internal/memory` 短期上下文：字符启发式估算 token 并用 usage 校准；高水位 80% / 低水位 50% 后台滚动摘要；摘要可使用独立的 LLM provider
+- [x] 会话重置、超时清理、断连后在保留窗口内恢复（暂时只在内存中）
+- [x] 护栏：最长回答长度、每会话 provider 调用并发上限
 - **退出标准：** 单元测试覆盖状态机、顺序、取消和迟到丢弃、摘要水位、打断语义；真机外放测试中没有自打断，插话到静音 ≤ 300ms
-- **Status:** pending
+- **Status:** complete
 
 ### Phase 5: PostgreSQL 持久记忆
 
 - [ ] `MemoryStore` 仓储：轮次/摘要写入（唯一约束保证幂等）、所有查询都带 `account_id`
 - [ ] 重连或重启后从 PG 恢复会话
-- [ ] PG 不可用时：有界重试队列、状态标记为“未持久化”、告警
+- [ ] PG 不可用时：有界重试队列、状态标记为"未持久化"、告警
 - [ ] `internal/provider/embedding`：接口和第一个适配器
 - [ ] 长期事实提炼：会话结束或每 N 轮异步执行，输出结构化事实；相似匹配后更新，矛盾时用新事实替换
 - [ ] 检索：pgvector Top-K + 相似度阈值；未配置 embedding 时降级为按时间/置信度注入；检索失败时降级为只用短期上下文
@@ -101,10 +101,10 @@ Phase 3
 
 ## Key Questions
 
-1. 首批对接哪家 STT / LLM / TTS / Embedding 厂商？（进入 Phase 3 之前必须确定，并补跑 S4 真实厂商探测）
+1. ~~首批对接哪家 STT / LLM / TTS / Embedding 厂商？~~ **已确认（Mac Studio M4 Max 128G 开源本地栈）**：STT 采用 `sherpa-onnx` WS 流式（Paraformer 双语）+ 分段 HTTP 兜底；LLM 采用标准 SSE Chat Completions（对接 LM Studio，兼容 llama-server / vLLM）；TTS 采用标准 HTTP Chunked PCM（路线 B，兼容 Kokoro-FastAPI / mlx-audio 等）；Embedding 采用标准 `/v1/embeddings`（LM Studio 同实例常驻 `bge-m3`）
 2. ~~`VoiceProcessingIO` 经 cgo 是否可行？~~ **已解决（S1）**：可行，采用 Go + cgo `VoiceProcessingIO` + C 无锁 SPSC 环缓冲，无需降级
 3. ~~VAD 选 WebRTC VAD 还是 Silero？~~ **已解决（S3）**：首版选 `go-webrtcvad`（监听 mode 2，播放打断 mode 3 + 能量门槛），经 `VAD` 接口保留升级 Silero VAD 路径
-4. Go module 路径最终用什么？（当前 `go.mod` 为 `github.com/yourname/dolores`，git remote 为 `github.com/feixiao/Dolores`）
+4. ~~Go module 路径最终用什么？~~ **已确认**：`github.com/feixiao/Dolores`
 5. ~~模型服务是否允许 WebSocket（经 HTTP 升级）？~~ **已确认**：必须支持流式 STT 使用 WebSocket（作为默认/首选模式，同时保留分段 HTTP 兼容）
 
 ## Decisions Made
