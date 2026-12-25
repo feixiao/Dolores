@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/embedding"
 	"github.com/feixiao/Dolores/internal/provider/llm"
 )
@@ -23,6 +24,7 @@ type LongTermConfig struct {
 	TopK          int              // default 5
 	MinSimilarity float64          // default 0.70
 	Logger        *slog.Logger
+	Metrics       *observability.Metrics
 }
 
 // LongTermManager extracts durable user facts from conversations, updates/replaces similar
@@ -57,6 +59,7 @@ func (m *LongTermManager) Retrieve(ctx context.Context, accountID, queryText str
 	if m.cfg.Embedding != nil && strings.TrimSpace(queryText) != "" {
 		vecs, err := m.cfg.Embedding.Embed(ctx, []string{queryText})
 		if err != nil {
+			m.cfg.Metrics.RecordMemoryOp("retrieve", err)
 			m.cfg.Logger.Warn("long-term memory embedding failed, degrading to short-term only",
 				"account_id", accountID, "err", err)
 			return nil
@@ -66,6 +69,7 @@ func (m *LongTermManager) Retrieve(ctx context.Context, accountID, queryText str
 		}
 	}
 	facts, err := m.cfg.Store.SearchFacts(ctx, accountID, queryVec, m.cfg.TopK, m.cfg.MinSimilarity)
+	m.cfg.Metrics.RecordMemoryOp("retrieve", err)
 	if err != nil {
 		m.cfg.Logger.Warn("long-term memory retrieval failed, degrading to short-term only",
 			"account_id", accountID, "err", err)

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 )
 
@@ -67,6 +68,7 @@ type Config struct {
 	FirstByteTimeout time.Duration
 	RequestTimeout   time.Duration
 	MaxResponseBytes int64
+	Metrics          *observability.Metrics
 }
 
 // Factory constructs a TTS Client from Config.
@@ -128,6 +130,7 @@ func NewHTTPClient(cfg Config) (*HTTPClient, error) {
 		FirstByteTimeout: cfg.FirstByteTimeout,
 		RequestTimeout:   cfg.RequestTimeout,
 		MaxResponseBytes: cfg.MaxResponseBytes,
+		Metrics:          cfg.Metrics,
 	})
 	return &HTTPClient{
 		cfg:    cfg,
@@ -154,7 +157,7 @@ func (c *HTTPClient) Synthesize(ctx context.Context, opts *SynthesizeOptions) (*
 }
 
 // SynthesizeStream streams synthesized PCM chunks incrementally over HTTP chunked encoding.
-func (c *HTTPClient) SynthesizeStream(ctx context.Context, opts *SynthesizeOptions, onChunk ChunkFunc) (AudioMeta, error) {
+func (c *HTTPClient) SynthesizeStream(ctx context.Context, opts *SynthesizeOptions, onChunk ChunkFunc) (_ AudioMeta, retErr error) {
 	if opts == nil {
 		return AudioMeta{}, errors.New("tts: options is nil")
 	}
@@ -209,16 +212,21 @@ func (c *HTTPClient) SynthesizeStream(ctx context.Context, opts *SynthesizeOptio
 		return AudioMeta{}, fmt.Errorf("tts: marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
-	if err != nil {
-		return AudioMeta{}, httpx.WrapTransportError("tts", "synthesize", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	retries := 0
+	defer func() { c.client.RecordOutcome(retries, retErr) }()
 
-	resp, cancel, err := c.client.Do(ctx, "synthesize", httpReq)
+	// Retry only before the audio stream opens so chunks are never duplicated.
+	resp, cancel, retries, err := c.client.DoWithRetry(ctx, "synthesize", func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if c.cfg.APIKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return AudioMeta{}, err
 	}

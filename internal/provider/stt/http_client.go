@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/feixiao/Dolores/internal/audio"
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 )
 
@@ -29,6 +30,7 @@ type HTTPClientConfig struct {
 	RequestTimeout       time.Duration
 	MaxResponseBytes     int64
 	MaxUtteranceDuration time.Duration
+	Metrics              *observability.Metrics
 	Extra                map[string]any
 }
 
@@ -65,6 +67,7 @@ func NewHTTPClient(cfg HTTPClientConfig) (*HTTPClient, error) {
 		FirstByteTimeout: cfg.FirstByteTimeout,
 		RequestTimeout:   cfg.RequestTimeout,
 		MaxResponseBytes: cfg.MaxResponseBytes,
+		Metrics:          cfg.Metrics,
 	})
 	return &HTTPClient{
 		cfg:        cfg,
@@ -99,7 +102,7 @@ func (c *HTTPClient) Write(_ context.Context, pcm []int16) error {
 }
 
 // Finalize uploads the buffered audio, resets the buffer, and returns the final transcript.
-func (c *HTTPClient) Finalize(ctx context.Context) (string, error) {
+func (c *HTTPClient) Finalize(ctx context.Context) (_ string, retErr error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -148,16 +151,21 @@ func (c *HTTPClient) Finalize(ctx context.Context) (string, error) {
 		contentType = w.FormDataContentType()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, &reqBody)
-	if err != nil {
-		return "", httpx.WrapTransportError("stt", "finalize", err)
-	}
-	req.Header.Set("Content-Type", contentType)
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	rawBody := reqBody.Bytes()
+	retries := 0
+	defer func() { c.client.RecordOutcome(retries, retErr) }()
 
-	resp, cancel, err := c.client.Do(ctx, "finalize", req)
+	resp, cancel, retries, err := c.client.DoWithRetry(ctx, "finalize", func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		if c.cfg.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return "", err
 	}

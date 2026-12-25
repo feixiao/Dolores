@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -9,15 +10,22 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/feixiao/Dolores/internal/observability"
 )
 
-// ClientConfig controls connection pooling, timeouts, and response size guardrails.
+// ClientConfig controls connection pooling, timeouts, bounded retries, and response size guardrails.
 type ClientConfig struct {
 	ProviderName     string
 	ConnectTimeout   time.Duration
 	FirstByteTimeout time.Duration
 	RequestTimeout   time.Duration
 	MaxResponseBytes int64
+	MaxRetries       int           // default 2 when DisableRetry is false
+	DisableRetry     bool          // disable automatic retries for non-idempotent callers
+	RetryBaseBackoff time.Duration // default 50ms
+	RetryMaxBackoff  time.Duration // default 500ms
+	Metrics          *observability.Metrics
 }
 
 // Client is a pooled HTTP client safe for streaming (SSE / chunked audio) with
@@ -29,6 +37,10 @@ type Client struct {
 	firstByteTimeout time.Duration
 	requestTimeout   time.Duration
 	maxResponseBytes int64
+	maxRetries       int
+	retryBaseBackoff time.Duration
+	retryMaxBackoff  time.Duration
+	metrics          *observability.Metrics
 }
 
 func NewClient(cfg ClientConfig) *Client {
@@ -43,6 +55,20 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 	if cfg.MaxResponseBytes <= 0 {
 		cfg.MaxResponseBytes = 16 << 20
+	}
+	maxRetries := cfg.MaxRetries
+	if cfg.DisableRetry {
+		maxRetries = 0
+	} else if maxRetries <= 0 {
+		maxRetries = 2
+	}
+	baseBackoff := cfg.RetryBaseBackoff
+	if baseBackoff <= 0 {
+		baseBackoff = 50 * time.Millisecond
+	}
+	maxBackoff := cfg.RetryMaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = 500 * time.Millisecond
 	}
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -65,6 +91,10 @@ func NewClient(cfg ClientConfig) *Client {
 		firstByteTimeout: cfg.FirstByteTimeout,
 		requestTimeout:   cfg.RequestTimeout,
 		maxResponseBytes: cfg.MaxResponseBytes,
+		maxRetries:       maxRetries,
+		retryBaseBackoff: baseBackoff,
+		retryMaxBackoff:  maxBackoff,
+		metrics:          cfg.Metrics,
 	}
 }
 
@@ -93,6 +123,56 @@ func (c *Client) Do(ctx context.Context, op string, req *http.Request) (*http.Re
 		return nil, func() {}, ClassifyHTTPStatus(c.providerName, op, resp.StatusCode, string(snippet))
 	}
 	return resp, cancel, nil
+}
+
+// DoWithRetry executes buildReq with bounded retries ONLY on retryable failures
+// occurring before any response body is consumed (e.g. dial, 429, 5xx, first-byte timeout).
+// Once a 2xx response is received, no further retries occur so streams are never duplicated.
+func (c *Client) DoWithRetry(ctx context.Context, op string, buildReq func() (*http.Request, error)) (*http.Response, context.CancelFunc, int, error) {
+	retries := 0
+	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, func() {}, retries, WrapTransportError(c.providerName, op, err)
+		}
+		req, err := buildReq()
+		if err != nil {
+			return nil, func() {}, retries, WrapTransportError(c.providerName, op, err)
+		}
+		resp, cancel, err := c.Do(ctx, op, req)
+		if err == nil {
+			return resp, cancel, retries, nil
+		}
+		if !IsRetryable(err) || attempt == c.maxRetries || ctx.Err() != nil {
+			return nil, func() {}, retries, err
+		}
+
+		backoff := c.retryBaseBackoff << attempt
+		if backoff > c.retryMaxBackoff {
+			backoff = c.retryMaxBackoff
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, func() {}, retries, WrapTransportError(c.providerName, op, ctx.Err())
+		}
+		retries++
+	}
+	return nil, func() {}, retries, WrapTransportError(c.providerName, op, ctx.Err())
+}
+
+// RecordOutcome reports a logical provider call outcome to the configured Metrics registry.
+// Context cancellations (e.g. barge-in) are not counted as provider errors.
+func (c *Client) RecordOutcome(retries int, err error) {
+	if c.metrics == nil {
+		return
+	}
+	recordErr := err
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrCanceled) {
+		recordErr = nil
+	}
+	c.metrics.RecordProviderCall(c.providerName, retries, recordErr)
 }
 
 // ReadBodyLimited reads up to maxBytes from r, returning ErrResponseTooLarge if more data exists.

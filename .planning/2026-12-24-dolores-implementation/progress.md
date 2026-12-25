@@ -3,7 +3,7 @@
 ## Session: 2026-12-24 ~ 2026-12-25
 
 ### Current Status
-- **Phase:** 5 - PostgreSQL 持久记忆（已完成，准备进入 Phase 6）
+- **Phase:** 6 - 可靠性与观测（已完成，准备进入 Phase 7 / 真机 E2E 验收）
 - **Started:** 2026-12-24
 
 ### Actions Taken
@@ -46,6 +46,12 @@
   - `internal/memory/longterm.go`：`LongTermManager`（结构化 JSON 事实提炼、高相似度 ≥0.85 原位更新/替换、检索失败降级为仅短期上下文）
   - `internal/conversation/pipeline.go` & `cmd/server/main.go`：接入 `LongTermManager`、`Embedding` 配置映射、每 N 轮异步提炼、每轮检索注入与 `ResilientStore` 包装
   - 单元测试：`internal/memory/longterm_test.go`、`internal/provider/embedding/embedding_test.go`
+- **Phase 6 完成**：
+  - `internal/observability/metrics.go` & `redactor.go`：`Metrics` 注册表（首段/STT/LLM/TTS/总耗时/插话到静音 P50/P95、误打断率、provider 错误率与重试次数、上行/迟到丢帧数、记忆读写失败率与未持久化数、每会话活跃任务数）与 `RedactingHandler`（自动脱敏 API key/token/secret/DSN 密码与完整对话文本）
+  - `internal/provider/httpx/client.go` & `stt`/`llm`/`tts`/`embedding`：新增 `DoWithRetry`（仅在流未打开前对 429/5xx/连接与首字节超时做有限指数退避重试）与 `RecordOutcome` 指标埋点
+  - `internal/conversation/pipeline.go` & `agent_manager.go` & `internal/api/server.go` & `cmd/server/main.go`：接线 `GET /metrics`（Prometheus + JSON）、`RedactingHandler`、误打断判定、无语音空闲超时检查（`IsIdleTimedOut`）及 `AgentManager` 退出先关会话再摘除活跃映射
+  - 容器化与文档：`Dockerfile`（`libopus-dev` + `libsoxr-dev` cgo 多阶段镜像）、`.dockerignore`、`docs/qa/e2e-checklist.md`（端到端测试清单）、`README.md`
+  - 单元测试：`internal/observability/observability_test.go`、`internal/provider/httpx/httpx_test.go`（重试）、`internal/api/server_test.go`（`/metrics`）、`internal/conversation/phase6_test.go`（误打断率与空闲超时）
 
 ### Test Results
 | Test | Expected | Actual | Status |
@@ -60,6 +66,7 @@
 | Phase 3 `go vet ./... && go build ./... && go test ./...` | 全部编译、vet、单元测试与 mock provider 集成测试通过 | 覆盖 audio/httpx/stt/llm/tts/conversation/config/api/livekit/memory；mock E2E 记录首段延迟（`stt=16.7ms`, `llm_first_clause=12.0ms`, `tts_ttfb=42.1ms`, `first_audio=71.1ms`）；`TestPostgresStoreIntegration` 未设 DSN 跳过 | PASS |
 | Phase 4 `go test -race -count=1 ./internal/memory/... ./internal/conversation/...` | 状态机、多轮串行与恢复、插话打断与迟到丢弃、80%/50% 摘要水位、打断记忆语义无竞态通过 | 全部 PASS，无 race | PASS |
 | Phase 5 `go test -race -count=1 ./internal/memory/... ./internal/provider/embedding/... ./internal/conversation/...` | Embedding、ResilientStore 队列/恢复、事实提炼/替换、memory_cleared_at 水位线、检索降级无竞态通过 | 全部 PASS，无 race（12 个包全过） | PASS |
+| Phase 6 `go vet ./... && go build ./... && go test -race -count=1 ./internal/...` | 指标、日志脱敏、有限重试、护栏、全部 13 个包测试无竞态通过且 `cmd/server`/`cmd/client` 编译成功 | 全部 PASS，无 race（13 个包全过） | PASS |
 
 ### Errors
 | Error | Resolution |
@@ -69,3 +76,4 @@
 | 阿里云 GOPROXY 下载 `server-sdk-go/v2` zip 损坏 | 切换 `GOPROXY=https://proxy.golang.org,direct` |
 | Opus SDP `Channels: 1` 协商失败 | 遵循 RFC 7587 改为 `Channels: 2` |
 | `TestSoxrResamplerDownUpAndPassthrough` 首块输出 1051 samples | `SOXR_MQ` 存在初始滤波器群延迟；改为预热一帧后验证稳态 3:1 / 1:2 比例与 RMS |
+| `TestAgentManagerLifecycleAndIdleClose` 在 `-race` 下偶发竞态 | `AgentManager` 空闲退出先从 map 删除再调 `CloseSession`；改为先 `CloseSession` 再删 map |

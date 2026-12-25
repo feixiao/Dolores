@@ -297,4 +297,14 @@ func TestRateLimitingAndDegradedHealthz(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("degraded /healthz = %d, want 503", resp.StatusCode)
 	}
+
+	// Metrics endpoint returns Prometheus text and JSON
+	resp, raw := doAuthed(t, http.MethodGet, ts.URL+"/metrics", "", nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(raw, []byte("dolores_active_sessions")) {
+		t.Fatalf("GET /metrics = %d body=%s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doAuthed(t, http.MethodGet, ts.URL+"/metrics?format=json", "", nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(raw, []byte(`"active_sessions"`)) {
+		t.Fatalf("GET /metrics?format=json = %d body=%s", resp.StatusCode, string(raw))
+	}
 }

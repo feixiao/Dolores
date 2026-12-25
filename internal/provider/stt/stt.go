@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/feixiao/Dolores/internal/audio"
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 )
 
@@ -46,9 +47,10 @@ type Config struct {
 	FirstByteTimeout     time.Duration  // response header timeout (default 5s)
 	RequestTimeout       time.Duration  // per-utterance finalize timeout (default 30s)
 	MaxResponseBytes     int64          // max response size (default 16 MiB)
-	MaxUtteranceDuration time.Duration  // max audio per utterance (default 60s)
-	OnPartial            PartialFunc    // optional streaming partial callback
-	Extra                map[string]any // provider-specific options
+	MaxUtteranceDuration time.Duration          // max audio per utterance (default 60s)
+	OnPartial            PartialFunc            // optional streaming partial callback
+	Metrics              *observability.Metrics // optional runtime metrics
+	Extra                map[string]any         // provider-specific options
 }
 
 // Factory constructs a Transcriber from Config.
@@ -80,6 +82,7 @@ func init() {
 			MaxResponseBytes:     cfg.MaxResponseBytes,
 			MaxUtteranceDuration: cfg.MaxUtteranceDuration,
 			OnPartial:            cfg.OnPartial,
+			Metrics:              cfg.Metrics,
 			Extra:                cfg.Extra,
 		})
 	}
@@ -95,6 +98,7 @@ func init() {
 			RequestTimeout:       cfg.RequestTimeout,
 			MaxResponseBytes:     cfg.MaxResponseBytes,
 			MaxUtteranceDuration: cfg.MaxUtteranceDuration,
+			Metrics:              cfg.Metrics,
 			Extra:                cfg.Extra,
 		})
 	}
@@ -135,6 +139,7 @@ type WSClientConfig struct {
 	MaxResponseBytes     int64
 	MaxUtteranceDuration time.Duration
 	OnPartial            PartialFunc
+	Metrics              *observability.Metrics
 	Extra                map[string]any
 }
 
@@ -247,7 +252,20 @@ func (c *WSClient) Write(ctx context.Context, pcm []int16) error {
 
 // Finalize signals end-of-utterance, waits for the final transcript (honoring ctx and
 // ReadTimeout), and resets the utterance state for the next turn.
-func (c *WSClient) Finalize(ctx context.Context) (string, error) {
+func (c *WSClient) Finalize(ctx context.Context) (_ string, retErr error) {
+	recorded := false
+	record := func(err error) {
+		if recorded || c.cfg.Metrics == nil {
+			return
+		}
+		recorded = true
+		if errors.Is(err, context.Canceled) || errors.Is(err, httpx.ErrCanceled) {
+			err = nil
+		}
+		c.cfg.Metrics.RecordProviderCall("stt", 0, err)
+	}
+	defer func() { record(retErr) }()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -259,6 +277,7 @@ func (c *WSClient) Finalize(ctx context.Context) (string, error) {
 		c.samplesSent = 0
 		c.lastPartial = ""
 		c.mu.Unlock()
+		recorded = true // nothing sent to STT
 		return "", nil
 	}
 

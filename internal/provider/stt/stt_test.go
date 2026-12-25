@@ -171,7 +171,7 @@ func TestHTTPClientSegmentedWAVUploadAndErrors(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
-		if callCount == 2 {
+		if callCount >= 2 {
 			http.Error(w, "upstream down", http.StatusServiceUnavailable)
 			return
 		}

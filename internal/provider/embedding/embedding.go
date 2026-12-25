@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 )
 
@@ -31,6 +32,7 @@ type Config struct {
 	FirstByteTimeout time.Duration
 	RequestTimeout   time.Duration
 	MaxResponseBytes int64
+	Metrics          *observability.Metrics
 }
 
 // Factory constructs an embedding Client from Config.
@@ -86,6 +88,7 @@ func NewHTTPClient(cfg Config) (*HTTPClient, error) {
 		FirstByteTimeout: cfg.FirstByteTimeout,
 		RequestTimeout:   cfg.RequestTimeout,
 		MaxResponseBytes: cfg.MaxResponseBytes,
+		Metrics:          cfg.Metrics,
 	})
 	return &HTTPClient{
 		cfg:    cfg,
@@ -94,7 +97,7 @@ func NewHTTPClient(cfg Config) (*HTTPClient, error) {
 }
 
 // Embed returns one embedding vector per input string in the same order as inputs.
-func (c *HTTPClient) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+func (c *HTTPClient) Embed(ctx context.Context, inputs []string) (_ [][]float32, retErr error) {
 	if len(inputs) == 0 {
 		return nil, nil
 	}
@@ -113,16 +116,20 @@ func (c *HTTPClient) Embed(ctx context.Context, inputs []string) ([][]float32, e
 		return nil, fmt.Errorf("embedding: marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
-	if err != nil {
-		return nil, httpx.WrapTransportError("embedding", "embed", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	retries := 0
+	defer func() { c.client.RecordOutcome(retries, retErr) }()
 
-	resp, cancel, err := c.client.Do(ctx, "embed", httpReq)
+	resp, cancel, retries, err := c.client.DoWithRetry(ctx, "embed", func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if c.cfg.APIKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return nil, err
 	}

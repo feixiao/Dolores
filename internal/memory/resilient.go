@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/feixiao/Dolores/internal/observability"
 )
 
 type retryOpKind int
@@ -32,6 +34,7 @@ type ResilientStore struct {
 	maxQueue      int
 	retryInterval time.Duration
 	logger        *slog.Logger
+	metrics       *observability.Metrics
 
 	mu          sync.Mutex
 	queue       []pendingWrite
@@ -48,6 +51,7 @@ type ResilientConfig struct {
 	MaxQueue      int
 	RetryInterval time.Duration
 	Logger        *slog.Logger
+	Metrics       *observability.Metrics
 }
 
 // NewResilientStore wraps inner with bounded async retry on write failures.
@@ -66,8 +70,14 @@ func NewResilientStore(inner Store, cfg ResilientConfig) *ResilientStore {
 		maxQueue:      cfg.MaxQueue,
 		retryInterval: cfg.RetryInterval,
 		logger:        cfg.Logger,
+		metrics:       cfg.Metrics,
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
+	}
+	if r.metrics != nil {
+		r.metrics.SetUnpersistedProvider(func() int64 {
+			return int64(r.PendingCount())
+		})
 	}
 	go r.retryLoop()
 	return r
@@ -91,7 +101,9 @@ func (r *ResilientStore) DroppedWrites() int64 {
 }
 
 func (r *ResilientStore) AppendTurn(ctx context.Context, t Turn) error {
-	if err := r.Store.AppendTurn(ctx, t); err != nil {
+	err := r.Store.AppendTurn(ctx, t)
+	r.metrics.RecordMemoryOp("append_turn", err)
+	if err != nil {
 		r.enqueue(pendingWrite{kind: retryAppendTurn, turn: t}, err)
 		return err
 	}
@@ -99,7 +111,9 @@ func (r *ResilientStore) AppendTurn(ctx context.Context, t Turn) error {
 }
 
 func (r *ResilientStore) UpsertSummary(ctx context.Context, s SessionSummary) error {
-	if err := r.Store.UpsertSummary(ctx, s); err != nil {
+	err := r.Store.UpsertSummary(ctx, s)
+	r.metrics.RecordMemoryOp("upsert_summary", err)
+	if err != nil {
 		r.enqueue(pendingWrite{kind: retryUpsertSummary, summary: s}, err)
 		return err
 	}
@@ -108,6 +122,7 @@ func (r *ResilientStore) UpsertSummary(ctx context.Context, s SessionSummary) er
 
 func (r *ResilientStore) UpsertFact(ctx context.Context, f MemoryFact, extractedAt time.Time) (bool, error) {
 	ok, err := r.Store.UpsertFact(ctx, f, extractedAt)
+	r.metrics.RecordMemoryOp("upsert_fact", err)
 	if err != nil {
 		r.enqueue(pendingWrite{kind: retryUpsertFact, fact: f, extractedAt: extractedAt}, err)
 		return false, err

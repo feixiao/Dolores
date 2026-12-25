@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 )
 
@@ -65,6 +66,7 @@ type Config struct {
 	FirstByteTimeout time.Duration
 	RequestTimeout   time.Duration
 	MaxResponseBytes int64
+	Metrics          *observability.Metrics
 }
 
 // Factory constructs an LLM Client from Config.
@@ -121,6 +123,7 @@ func NewSSEClient(cfg Config) (*SSEClient, error) {
 		FirstByteTimeout: cfg.FirstByteTimeout,
 		RequestTimeout:   cfg.RequestTimeout,
 		MaxResponseBytes: cfg.MaxResponseBytes,
+		Metrics:          cfg.Metrics,
 	})
 	return &SSEClient{
 		cfg:    cfg,
@@ -129,7 +132,7 @@ func NewSSEClient(cfg Config) (*SSEClient, error) {
 }
 
 // Chat streams a chat completion over SSE and returns the aggregated content and usage.
-func (c *SSEClient) Chat(ctx context.Context, req *ChatRequest, fn StreamFunc) (*ChatResponse, error) {
+func (c *SSEClient) Chat(ctx context.Context, req *ChatRequest, fn StreamFunc) (_ *ChatResponse, retErr error) {
 	if req == nil {
 		return nil, errors.New("llm: request is nil")
 	}
@@ -163,17 +166,22 @@ func (c *SSEClient) Chat(ctx context.Context, req *ChatRequest, fn StreamFunc) (
 		return nil, fmt.Errorf("llm: marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
-	if err != nil {
-		return nil, httpx.WrapTransportError("llm", "chat", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	retries := 0
+	defer func() { c.client.RecordOutcome(retries, retErr) }()
 
-	resp, cancel, err := c.client.Do(ctx, "chat", httpReq)
+	// Retry only before the SSE stream opens (e.g. connect failure, 429, 5xx, first-byte timeout).
+	resp, cancel, retries, err := c.client.DoWithRetry(ctx, "chat", func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(jsonBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		if c.cfg.APIKey != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return nil, err
 	}

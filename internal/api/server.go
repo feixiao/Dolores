@@ -15,6 +15,7 @@ import (
 	"github.com/feixiao/Dolores/internal/config"
 	"github.com/feixiao/Dolores/internal/livekit"
 	"github.com/feixiao/Dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/observability"
 )
 
 // AgentDispatcher manages in-process LiveKit Agent workers per session.
@@ -32,6 +33,7 @@ type Server struct {
 	minter     *livekit.TokenMinter
 	dispatcher AgentDispatcher
 	limiter    *AccountRateLimiter
+	metrics    *observability.Metrics
 	logger     *slog.Logger
 	mux        *http.ServeMux
 }
@@ -47,6 +49,10 @@ func NewServer(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	m := observability.NewMetrics()
+	if dispatcher != nil {
+		m.SetActiveSessionsProvider(dispatcher.ActiveCount)
+	}
 	s := &Server{
 		cfg:        cfg,
 		store:      store,
@@ -54,11 +60,23 @@ func NewServer(
 		minter:     minter,
 		dispatcher: dispatcher,
 		limiter:    NewAccountRateLimiter(cfg.Session.CreateRateLimitPerMin, cfg.Session.CreateRateLimitBurst),
+		metrics:    m,
 		logger:     logger,
 		mux:        http.NewServeMux(),
 	}
 	s.routes()
 	return s
+}
+
+// SetMetrics replaces the metrics registry exposed at GET /metrics.
+func (s *Server) SetMetrics(m *observability.Metrics) {
+	if m == nil {
+		return
+	}
+	if s.dispatcher != nil {
+		m.SetActiveSessionsProvider(s.dispatcher.ActiveCount)
+	}
+	s.metrics = m
 }
 
 func (s *Server) Handler() http.Handler {
@@ -67,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("POST /auth/token", s.handleAuthToken)
 	s.mux.HandleFunc("POST /sessions", s.requireAuth(s.handleCreateOrResumeSession))
 	s.mux.HandleFunc("POST /sessions/{id}/token", s.requireAuth(s.handleRenewSessionToken))
@@ -90,6 +109,14 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 		}
 		next(w, r, ident)
 	}
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.metrics == nil {
+		writeError(w, http.StatusNotFound, "metrics_disabled", "metrics not configured")
+		return
+	}
+	s.metrics.ServeHTTP(w, r)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {

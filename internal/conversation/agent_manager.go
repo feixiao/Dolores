@@ -152,20 +152,26 @@ func (m *AgentManager) EnsureAgent(ctx context.Context, accountID, sessionID, ro
 		default:
 		}
 
-		// Remove only if we are still the registered agent for this session.
-		removedCurrent := false
+		// Check whether we are still the registered agent for this session.
 		m.mu.Lock()
-		if cur, exists := m.agents[sessionID]; exists && cur == ma {
-			delete(m.agents, sessionID)
-			removedCurrent = true
-		}
+		cur, exists := m.agents[sessionID]
+		isCurrent := exists && cur == ma
 		m.mu.Unlock()
 
-		// If the worker exited on its own (e.g. idle timeout), close the session in store.
-		if removedCurrent && workerCtx.Err() == nil && m.store != nil {
+		// If the worker exited on its own (e.g. idle timeout), close the session in store
+		// BEFORE removing from the active map so observers see a consistent closed state.
+		if isCurrent && workerCtx.Err() == nil && m.store != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer closeCancel()
 			_ = m.store.CloseSession(closeCtx, accountID, sessionID)
+			closeCancel()
+		}
+
+		if isCurrent {
+			m.mu.Lock()
+			if cur, exists := m.agents[sessionID]; exists && cur == ma {
+				delete(m.agents, sessionID)
+			}
+			m.mu.Unlock()
 		}
 	}()
 

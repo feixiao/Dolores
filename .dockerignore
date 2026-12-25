@@ -1,0 +1,7 @@
+.git
+.planning
+spikes
+*.log
+config.yaml
+dolores-server
+dolores-client

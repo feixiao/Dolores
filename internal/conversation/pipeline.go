@@ -25,6 +25,7 @@ import (
 	"github.com/feixiao/Dolores/internal/config"
 	"github.com/feixiao/Dolores/internal/livekit"
 	"github.com/feixiao/Dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/provider/embedding"
 	"github.com/feixiao/Dolores/internal/provider/httpx"
 	"github.com/feixiao/Dolores/internal/provider/llm"
@@ -125,6 +126,7 @@ type PipelineConfig struct {
 	VAD              audio.VAD
 	FrameWriter      audio.FrameWriter
 	EventSink        EventSink
+	Metrics          *observability.Metrics
 	OnMetrics        func(TurnMetrics)
 
 	Logger *slog.Logger
@@ -250,6 +252,7 @@ type Pipeline struct {
 	shortTerm *memory.ShortTermContext
 	longTerm  *memory.LongTermManager
 	store     memory.Store
+	metrics   *observability.Metrics
 	logger    *slog.Logger
 
 	accountID   string
@@ -328,6 +331,7 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 		cfg:       cfg,
 		cleaner:   NewTextCleaner(),
 		store:     cfg.Store,
+		metrics:   cfg.Metrics,
 		logger:    logger,
 		accountID: cfg.AccountID,
 		sessionID: cfg.SessionID,
@@ -354,6 +358,9 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 		if sttCfg.MaxUtteranceDuration <= 0 {
 			sttCfg.MaxUtteranceDuration = cfg.MaxUtteranceDuration
 		}
+		if sttCfg.Metrics == nil {
+			sttCfg.Metrics = cfg.Metrics
+		}
 		sttClient, err := stt.New(sttCfg)
 		if err != nil {
 			return nil, fmt.Errorf("init stt: %w", err)
@@ -365,7 +372,11 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 	if cfg.LLMClient != nil {
 		p.llm = cfg.LLMClient
 	} else {
-		llmClient, err := llm.New(cfg.LLM)
+		llmCfg := cfg.LLM
+		if llmCfg.Metrics == nil {
+			llmCfg.Metrics = cfg.Metrics
+		}
+		llmClient, err := llm.New(llmCfg)
 		if err != nil {
 			p.Close()
 			return nil, fmt.Errorf("init llm: %w", err)
@@ -378,7 +389,11 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 	sumModel := cfg.LLM.Model
 	if sumClient == nil && cfg.SummaryLLM != nil {
 		var err error
-		sumClient, err = llm.New(*cfg.SummaryLLM)
+		sumCfg := *cfg.SummaryLLM
+		if sumCfg.Metrics == nil {
+			sumCfg.Metrics = cfg.Metrics
+		}
+		sumClient, err = llm.New(sumCfg)
 		if err != nil {
 			p.Close()
 			return nil, fmt.Errorf("init summary_llm: %w", err)
@@ -405,7 +420,11 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 	} else if p.store != nil {
 		embClient := cfg.EmbeddingClient
 		if embClient == nil && cfg.Embedding != nil {
-			ec, err := embedding.New(*cfg.Embedding)
+			embCfg := *cfg.Embedding
+			if embCfg.Metrics == nil {
+				embCfg.Metrics = cfg.Metrics
+			}
+			ec, err := embedding.New(embCfg)
 			if err != nil {
 				logger.Warn("init embedding provider failed; long-term retrieval will degrade to recency/confidence", "err", err)
 			} else {
@@ -420,6 +439,7 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 			TopK:          cfg.LongTermTopK,
 			MinSimilarity: cfg.LongTermMinSimilarity,
 			Logger:        logger,
+			Metrics:       cfg.Metrics,
 		})
 	}
 
@@ -441,7 +461,11 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 	if cfg.TTSClient != nil {
 		p.tts = cfg.TTSClient
 	} else {
-		ttsClient, err := tts.New(cfg.TTS)
+		ttsCfg := cfg.TTS
+		if ttsCfg.Metrics == nil {
+			ttsCfg.Metrics = cfg.Metrics
+		}
+		ttsClient, err := tts.New(ttsCfg)
 		if err != nil {
 			p.Close()
 			return nil, fmt.Errorf("init tts: %w", err)
@@ -482,6 +506,7 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 func (p *Pipeline) Close() {
 	p.CancelTurn("shutdown")
 	p.bgWG.Wait()
+	p.metrics.ClearSessionTasks(p.sessionID)
 	if p.pacer != nil {
 		p.pacer.Close()
 		p.pacer = nil
@@ -528,6 +553,19 @@ func (p *Pipeline) DroppedUplinkFrames() int64 {
 // DroppedLateChunks returns the number of stale TTS/downlink chunks dropped after turn version bump.
 func (p *Pipeline) DroppedLateChunks() int64 {
 	return p.lateDropped.Load()
+}
+
+// LastActiveAt returns the timestamp of the most recent speech, turn, or control activity.
+func (p *Pipeline) LastActiveAt() time.Time {
+	return time.Unix(0, p.lastAct.Load())
+}
+
+// IsIdleTimedOut reports whether no speech or control activity occurred within IdleTimeout.
+func (p *Pipeline) IsIdleTimedOut(now time.Time) bool {
+	if p.cfg.IdleTimeout <= 0 {
+		return false
+	}
+	return now.Sub(p.LastActiveAt()) >= p.cfg.IdleTimeout
 }
 
 // LastMetrics returns the metrics recorded for the most recently executed turn.
@@ -645,6 +683,9 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 	p.serialTurnMu.Lock()
 	defer p.serialTurnMu.Unlock()
 
+	p.metrics.AddSessionTask(p.sessionID, 1)
+	defer p.metrics.AddSessionTask(p.sessionID, -1)
+
 	turnStart := time.Now()
 	if speechEndAt.IsZero() {
 		speechEndAt = turnStart
@@ -744,9 +785,9 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 
 		for job := range orderedJobs {
 			if job.version != p.turnVersion.Load() {
-				p.lateDropped.Add(1)
+				p.addLateDropped(1)
 				for range job.chunks {
-					p.lateDropped.Add(1)
+					p.addLateDropped(1)
 				}
 				continue
 			}
@@ -755,7 +796,7 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 			for chunk := range job.chunks {
 				// Late-drop check: discard any chunk from a superseded turn version
 				if chunk.version != p.turnVersion.Load() || turnCtx.Err() != nil {
-					p.lateDropped.Add(1)
+					p.addLateDropped(1)
 					continue
 				}
 				if chunk.err != nil {
@@ -820,7 +861,7 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 				}
 
 				if p.turnVersion.Load() != ver || turnCtx.Err() != nil {
-					p.lateDropped.Add(1)
+					p.addLateDropped(1)
 					continue
 				}
 
@@ -937,7 +978,7 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 
 			_, err := p.tts.SynthesizeStream(turnCtx, opts, func(pcmChunk []byte, meta tts.AudioMeta) error {
 				if p.turnVersion.Load() != j.version {
-					p.lateDropped.Add(1)
+					p.addLateDropped(1)
 					return context.Canceled
 				}
 				cp := make([]byte, len(pcmChunk))
@@ -1063,8 +1104,10 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 	// Trigger background rolling summary if short-term context reached high watermark (80%).
 	if p.shortTerm.NeedsSummary() {
 		p.bgWG.Add(1)
+		p.metrics.AddSessionTask(p.sessionID, 1)
 		go func() {
 			defer p.bgWG.Done()
+			defer p.metrics.AddSessionTask(p.sessionID, -1)
 			sumCtx, sumCancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer sumCancel()
 			sum, err := p.shortTerm.Compact(sumCtx)
@@ -1082,8 +1125,10 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 	if p.longTerm != nil && p.accountID != "" && turnSeq%p.cfg.FactExtractEveryNTurns == 0 {
 		_, _, snapshotTurns := p.shortTerm.Snapshot()
 		p.bgWG.Add(1)
+		p.metrics.AddSessionTask(p.sessionID, 1)
 		go func(turnsCopy []memory.Turn) {
 			defer p.bgWG.Done()
+			defer p.metrics.AddSessionTask(p.sessionID, -1)
 			extCtx, extCancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer extCancel()
 			if _, err := p.longTerm.ExtractAndStore(extCtx, p.accountID, p.sessionID, turnsCopy); err != nil {
@@ -1094,6 +1139,13 @@ func (p *Pipeline) ProcessTurn(ctx context.Context, transcript string, speechEnd
 
 	p.setState(livekit.StateListening)
 	p.lastAct.Store(time.Now().UnixNano())
+	p.metrics.ObserveTurnLatencies(
+		metrics.FirstAudioLatency,
+		metrics.STTLatency,
+		metrics.LLMFirstClauseLat,
+		metrics.TTSFirstByteLat,
+		metrics.TotalLatency,
+	)
 	p.recordMetrics(metrics)
 
 	p.logger.Info("pipeline turn complete",
@@ -1127,6 +1179,16 @@ func (p *Pipeline) collectSpokenText() string {
 	return strings.Join(parts, " ")
 }
 
+func (p *Pipeline) addDroppedUplink() {
+	p.dropped.Add(1)
+	p.metrics.AddDroppedUplinkFrames(1)
+}
+
+func (p *Pipeline) addLateDropped(n int64) {
+	p.lateDropped.Add(n)
+	p.metrics.AddDroppedLateChunks(n)
+}
+
 func (p *Pipeline) recordMetrics(m TurnMetrics) {
 	p.lastMetricsMu.Lock()
 	p.lastMetrics = m
@@ -1148,15 +1210,16 @@ type turnJob struct {
 // to a single serialized turn goroutine so barge-in can interrupt active playback in real time.
 func (p *Pipeline) FeedPCM16k(ctx context.Context, frames <-chan []int16) error {
 	var (
-		inSpeech       bool
-		speechFrames   int
-		silenceFrames  int
-		bargeInFrames  int
-		bargeInBuf     [][]int16
-		speechEndAt    time.Time
-		silenceLimit   = max(1, int(p.cfg.VADSilenceThreshold/(20*time.Millisecond)))
-		bargeInLimit   = max(1, int(p.cfg.BargeInDuration/(20*time.Millisecond)))
-		maxSpeechLimit = max(1, int(p.cfg.MaxUtteranceDuration/(20*time.Millisecond)))
+		inSpeech             bool
+		pendingBargeInVerify bool
+		speechFrames         int
+		silenceFrames        int
+		bargeInFrames        int
+		bargeInBuf           [][]int16
+		speechEndAt          time.Time
+		silenceLimit         = max(1, int(p.cfg.VADSilenceThreshold/(20*time.Millisecond)))
+		bargeInLimit         = max(1, int(p.cfg.BargeInDuration/(20*time.Millisecond)))
+		maxSpeechLimit       = max(1, int(p.cfg.MaxUtteranceDuration/(20*time.Millisecond)))
 	)
 
 	turnCh := make(chan turnJob, 4)
@@ -1167,6 +1230,7 @@ func (p *Pipeline) FeedPCM16k(ctx context.Context, frames <-chan []int16) error 
 			m, _ := p.ProcessTurn(ctx, job.transcript, job.speechEndAt, job.sttFinalAt)
 			m.EndpointFiredAt = job.endpointAt
 			m.STTLatency = job.sttFinalAt.Sub(job.endpointAt)
+			p.metrics.ObserveTurnLatencies(0, m.STTLatency, 0, 0, 0)
 			p.recordMetrics(m)
 		}
 	}()
@@ -1181,11 +1245,16 @@ func (p *Pipeline) FeedPCM16k(ctx context.Context, frames <-chan []int16) error 
 		}
 		text, err := p.stt.Finalize(ctx)
 		sttFinalAt := time.Now()
+		wasBargeIn := pendingBargeInVerify
+		pendingBargeInVerify = false
 		inSpeech = false
 		speechFrames = 0
 		silenceFrames = 0
 
 		if err != nil {
+			if wasBargeIn {
+				p.metrics.RecordFalseBargeIn()
+			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, httpx.ErrCanceled) {
 				return
 			}
@@ -1200,6 +1269,9 @@ func (p *Pipeline) FeedPCM16k(ctx context.Context, frames <-chan []int16) error 
 		}
 		text = strings.TrimSpace(text)
 		if text == "" {
+			if wasBargeIn {
+				p.metrics.RecordFalseBargeIn()
+			}
 			return
 		}
 		job := turnJob{
@@ -1252,7 +1324,10 @@ func (p *Pipeline) FeedPCM16k(ctx context.Context, frames <-chan []int16) error 
 					copy(cp, pcm)
 					bargeInBuf = append(bargeInBuf, cp)
 					if bargeInFrames >= bargeInLimit {
+						bargeStart := time.Now()
 						p.CancelTurn("barge_in")
+						p.metrics.RecordBargeIn(time.Since(bargeStart))
+						pendingBargeInVerify = true
 						// Flush buffered barge-in speech frames into STT as the start of the new utterance
 						inSpeech = true
 						silenceFrames = 0
@@ -1503,7 +1578,7 @@ func (p *Pipeline) runUplinkTrack(ctx context.Context, remoteTrack *webrtc.Track
 				case <-ctx.Done():
 					return
 				default:
-					p.dropped.Add(1)
+					p.addDroppedUplink()
 				}
 			}
 		}
@@ -1526,7 +1601,7 @@ func (p *Pipeline) runUplinkTrack(ctx context.Context, remoteTrack *webrtc.Track
 		select {
 		case pktCh <- payload:
 		default:
-			p.dropped.Add(1)
+			p.addDroppedUplink()
 		}
 	}
 	close(pktCh)

@@ -16,6 +16,7 @@ import (
 	"github.com/feixiao/Dolores/internal/conversation"
 	"github.com/feixiao/Dolores/internal/livekit"
 	"github.com/feixiao/Dolores/internal/memory"
+	"github.com/feixiao/Dolores/internal/observability"
 	"github.com/feixiao/Dolores/internal/storage/postgres"
 )
 
@@ -23,7 +24,10 @@ func main() {
 	cfgPath := flag.String("config", "config.yaml", "path to YAML configuration file")
 	flag.Parse()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(observability.NewRedactingHandler(
+		slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}),
+	))
+	metrics := observability.NewMetrics()
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -50,7 +54,10 @@ func main() {
 			logger.Error("postgres initialization failed", "err", err)
 			os.Exit(1)
 		}
-		store = memory.NewResilientStore(pgStore, memory.ResilientConfig{Logger: logger})
+		store = memory.NewResilientStore(pgStore, memory.ResilientConfig{
+			Logger:  logger,
+			Metrics: metrics,
+		})
 	case "memory":
 		store = memory.NewMemStore()
 		logger.Warn("running with in-memory store (postgres.mode=memory)")
@@ -76,6 +83,7 @@ func main() {
 			os.Exit(1)
 		}
 		pcfg.Store = store
+		pcfg.Metrics = metrics
 		workerFn = conversation.NewPipelineWorker(pcfg)
 	}
 	agentMgr := conversation.NewAgentManager(
@@ -88,6 +96,7 @@ func main() {
 	)
 
 	apiSrv := api.NewServer(cfg, store, auth, minter, agentMgr, logger)
+	apiSrv.SetMetrics(metrics)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.ListenAddr,
